@@ -122,6 +122,14 @@ What the MAC does not cover:
   its outputs before they are taken. Kubernetes namespaces, not the MAC,
   separate users; do not share job namespaces with untrusted principals.
 
+**Job-named kubeconfigs** (`K8sKubeconfig`, `?kubeconfig=` in a job id) may
+come from an ad whose author is not the GAHP's user. The GAHP reads the
+file through one descriptor and uses it only if it is a regular file owned
+by the GAHP's user or root, writable by neither group nor others, and the
+selected user has no `exec` or `auth-provider` credential plugin (those run
+commands as the GAHP's user) unless `K8S_GAHP_ALLOW_JOB_KUBECONFIG_PLUGINS`
+is set. The administrator's kubeconfig is not restricted.
+
 ## Job attributes
 
 Read from the submit ad, then from `CERequirements` (`attr == literal`
@@ -148,6 +156,7 @@ The gridmanager copies only some attributes into the submit ad; others need
 | `cmd/k8s-gahp-runner` | the runner's run/stage/untar/tar cycle, timeouts, signals, path escapes, FIFOs under output names |
 | `internal/jobspec`, `internal/podspec` | ad parsing, CERequirements, the pod, templates, patches |
 | `backend` | status mapping, output extraction (escapes, symlinks in Iwd), idempotent submit, permission check, signing: planted, tampered, copied and recreated pods, forged results, cancel limits, the key's checks, stalled transfers (fake clientset) |
+| `cmd/k8s_gahp` | job-named kubeconfigs: plugins refused before they run, file ownership and mode |
 | `test/k3s` | k3s in Docker: a full job, all-outputs, missing output, bad image, OOM, runtime limit, cancel, 64 MiB round trip, a second GAHP finishing the first's job, pod templates, a tampered pod held |
 | `test/condor` | a mini HTCondor pool with the real gridmanager and k3s: a job with remaps and exit code, a held bad image, `condor_rm`, the GAHP killed mid-job |
 

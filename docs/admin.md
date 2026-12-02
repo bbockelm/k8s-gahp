@@ -98,6 +98,7 @@ name.
 | `K8S_GAHP_IN_CLUSTER` | false | use the pod's service account |
 | `K8S_GAHP_NAMESPACE` | the context's, else `default` | namespace for jobs that name none |
 | `K8S_GAHP_ALLOWED_NAMESPACES` | any | namespaces jobs may choose |
+| `K8S_GAHP_ALLOW_JOB_KUBECONFIG_PLUGINS` | false | let a kubeconfig a job names use `exec` or `auth-provider` credential plugins |
 | `K8S_GAHP_RUNNER_IMAGE` | release builds: `ghcr.io/bbockelm/k8s-gahp-runner:<version tag>` | runner image (not the job's image) |
 | `K8S_GAHP_DEFAULT_IMAGE` | | image for jobs that name none |
 | `K8S_GAHP_POD_TEMPLATE` | | YAML pod every job's pod starts from |
@@ -189,6 +190,11 @@ cluster, overriding the GAHP's:
 | `+remote_K8sContext = "<context>"` | `K8S_GAHP_CONTEXT` |
 | `+remote_k8s_namespace` | the cluster's default namespace |
 
+A kubeconfig a job names must be owned by the GAHP's user or root and
+writable by neither group nor others, and its user may not use an `exec`
+or `auth-provider` credential plugin (they run commands as the GAHP's user)
+unless `K8S_GAHP_ALLOW_JOB_KUBECONFIG_PLUGINS` is set.
+
 A factory needs no cluster of its own: leave `K8S_GAHP_KUBECONFIG` unset
 (and no `~/.kube/config`), and set the attributes per entry. The job id
 records the cluster (`kubernetes/<ns>/<pod>?context=...&kubeconfig=...`), so
@@ -238,3 +244,4 @@ off; the GAHP warns at startup otherwise.
   | `Pod ... carries no signature from this access point's k8s_gahp` | made by k8s_gahp v0.1.0, or not by this GAHP |
   | `Pod ...'s annotations fail verification` | made by another access point or someone else, or changed since |
   | `state directory ...` or `signing key ...` | `K8S_GAHP_STATE_DIR` is not the user's, is writable by others, or its key is unsafe |
+  | `K8sKubeconfig ...: ... credential plugin` | `K8S_GAHP_ALLOW_JOB_KUBECONFIG_PLUGINS` |
