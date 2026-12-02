@@ -3,9 +3,14 @@
 `k8s_gahp` runs HTCondor grid-universe jobs as Kubernetes pods. It speaks
 the blahp's GAHP protocol, so HTCondor needs configuration only.
 
-Install the RPM or DEB from the
-[GitHub releases](https://github.com/bbockelm/k8s-gahp/releases), then turn
-it on in `/etc/condor/config.d/50-k8s-gahp.conf` (installed with everything
+Install it on the access point (Enterprise Linux; Debian and ARM packages
+are in [docs/admin.md](docs/admin.md#install)):
+
+```
+sudo dnf install https://github.com/bbockelm/k8s-gahp/releases/latest/download/k8s-gahp.x86_64.rpm
+```
+
+then turn it on in `/etc/condor/config.d/50-k8s-gahp.conf` (installed with everything
 commented out):
 
 ```

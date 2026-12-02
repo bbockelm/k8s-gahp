@@ -59,6 +59,11 @@ jobs:
           cp "dist/k8s_gahp-linux-${ARCH}" k8s_gahp
           tar -czf "artifacts/${name}.tar.gz" k8s_gahp LICENSE README.md
           cp dist/*.rpm dist/*.deb artifacts/
+          # Unversioned copies, so releases/latest/download/<name> always
+          # names the newest package.
+          case "$ARCH" in amd64) rpmarch=x86_64 ;; arm64) rpmarch=aarch64 ;; esac
+          cp dist/*.rpm "artifacts/k8s-gahp.${rpmarch}.rpm"
+          cp dist/*.deb "artifacts/k8s-gahp_${ARCH}.deb"
           (cd artifacts && for f in *; do sha256sum "$f" > "$f.sha256"; done)
           ls -l artifacts
 

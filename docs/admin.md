@@ -18,12 +18,24 @@ to the Kubernetes API server; nothing in the cluster connects back to it.
 
 ## Install
 
-From the [GitHub releases](https://github.com/bbockelm/k8s-gahp/releases):
+The access point needs HTCondor already installed (the package depends on
+`condor`). On Enterprise Linux 8 or 9:
 
 ```
-dnf install ./k8s-gahp-<version>-1.x86_64.rpm      # or aarch64
-apt install ./k8s-gahp_<version>-1_amd64.deb       # or arm64
+sudo dnf install https://github.com/bbockelm/k8s-gahp/releases/latest/download/k8s-gahp.x86_64.rpm
 ```
+
+On Debian or Ubuntu:
+
+```
+curl -LO https://github.com/bbockelm/k8s-gahp/releases/latest/download/k8s-gahp_amd64.deb
+sudo apt install ./k8s-gahp_amd64.deb
+```
+
+For ARM, use `k8s-gahp.aarch64.rpm` or `k8s-gahp_arm64.deb`. The same
+command upgrades. A particular version is at
+`https://github.com/bbockelm/k8s-gahp/releases/download/v<version>/`,
+with SHA-256 checksums next to each file.
 
 The package installs `/usr/libexec/condor/k8s_gahp` and
 `/etc/condor/config.d/50-k8s-gahp.conf`, with every setting commented out.
