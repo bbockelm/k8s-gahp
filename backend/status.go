@@ -51,10 +51,13 @@ func stateAd(id string, status int64) *classad.ClassAd {
 	return ad
 }
 
-func transferOf(pod *corev1.Pod) podspec.Transfer {
+// transferOf parses the pod's transfer record; see verifiedTransfer.
+func transferOf(pod *corev1.Pod) (podspec.Transfer, error) {
 	var tr podspec.Transfer
-	_ = json.Unmarshal([]byte(pod.Annotations[podspec.AnnotTransfer]), &tr)
-	return tr
+	if err := json.Unmarshal([]byte(pod.Annotations[podspec.AnnotTransfer]), &tr); err != nil {
+		return tr, fmt.Errorf("pod %s has a corrupt transfer record: %w", pod.Name, err)
+	}
+	return tr, nil
 }
 
 // resultAd is the status of a job whose outputs have been delivered.
@@ -102,16 +105,21 @@ func containerStatus(statuses []corev1.ContainerStatus, name string) *corev1.Con
 	return nil
 }
 
-// podStatus maps a pod managed by this GAHP to a status ad. transferErr is
-// the last failure staging this job in or out, if the latest attempt
-// failed; it is reported as an error so the gridmanager counts it.
+// podStatus maps a pod managed by this GAHP, already verified, to a status
+// ad. transferErr is the last failure staging this job in or out, if the
+// latest attempt failed; it is reported as an error so the gridmanager
+// counts it.
 func podStatus(id string, pod *corev1.Pod, transferErr error) (*classad.ClassAd, error) {
 	if raw := pod.Annotations[podspec.AnnotResult]; raw != "" {
 		var r Result
 		if err := json.Unmarshal([]byte(raw), &r); err != nil {
 			return nil, fmt.Errorf("pod %s has a corrupt result record: %w", id, err)
 		}
-		return resultAd(id, &r, transferOf(pod)), nil
+		tr, err := transferOf(pod)
+		if err != nil {
+			return nil, err
+		}
+		return resultAd(id, &r, tr), nil
 	}
 	if pod.DeletionTimestamp != nil {
 		return heldAd(id, "The pod was deleted before the job finished"), nil

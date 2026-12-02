@@ -35,16 +35,21 @@ import (
 
 // Label and annotation keys.
 const (
-	Prefix          = "k8s-gahp.htcondor.org/"
-	LabelManagedBy  = "app.kubernetes.io/managed-by"
-	ManagedBy       = "k8s-gahp"
-	LabelUser       = Prefix + "user"
-	LabelJobDir     = Prefix + "job-directory-hash"
-	AnnotUser       = Prefix + "user"
-	AnnotJobDir     = Prefix + "job-directory"
-	AnnotTransfer   = Prefix + "transfer"
-	AnnotStaged     = Prefix + "staged"
-	AnnotResult     = Prefix + "result"
+	Prefix         = "k8s-gahp.htcondor.org/"
+	LabelManagedBy = "app.kubernetes.io/managed-by"
+	ManagedBy      = "k8s-gahp"
+	LabelUser      = Prefix + "user"
+	LabelJobDir    = Prefix + "job-directory-hash"
+	AnnotUser      = Prefix + "user"
+	AnnotJobDir    = Prefix + "job-directory"
+	AnnotTransfer  = Prefix + "transfer"
+	AnnotStaged    = Prefix + "staged"
+	AnnotResult    = Prefix + "result"
+	// AnnotMAC authenticates the pod's identity, job directory and
+	// transfer record; AnnotResultMAC the result. The GAHP ignores a pod
+	// whose MACs do not verify with its key.
+	AnnotMAC        = Prefix + "mac"
+	AnnotResultMAC  = Prefix + "result-mac"
 	volBin          = "k8s-gahp-bin"
 	volScratch      = "k8s-gahp-scratch"
 	volControl      = "k8s-gahp-control"
@@ -172,6 +177,13 @@ func Build(spec *jobspec.Spec, ns string, cfg *Config) (*corev1.Pod, error) {
 	}
 	if pod.Annotations == nil {
 		pod.Annotations = map[string]string{}
+	}
+	// The GAHP's own annotations come only from the GAHP, never from a
+	// template or a job's patch.
+	for k := range pod.Annotations {
+		if strings.HasPrefix(k, Prefix) {
+			delete(pod.Annotations, k)
+		}
 	}
 	pod.Annotations[AnnotUser] = cfg.User
 	pod.Annotations[AnnotJobDir] = spec.JobDirectory

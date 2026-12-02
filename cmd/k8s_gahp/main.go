@@ -125,7 +125,7 @@ var knobs = []struct{ name, help string }{
 	{"K8S_GAHP_DISK_LIMIT", "also limit ephemeral storage to RequestDisk (default false)"},
 	{"K8S_GAHP_STAGE_TIMEOUT", "seconds a started pod waits for its inputs (default 21600)"},
 	{"K8S_GAHP_COLLECT_TIMEOUT", "seconds a finished pod waits for its outputs to be taken (default 86400)"},
-	{"K8S_GAHP_STATE_DIR", "local record of delivered jobs (default ~/.k8s_gahp)"},
+	{"K8S_GAHP_STATE_DIR", "local record of delivered jobs and the pod-signing key (default ~/.k8s_gahp)"},
 	{"K8S_GAHP_CLEANUP", "delete pods once their outputs are delivered (default true)"},
 	{"K8S_GAHP_QPS", "requests per second to each API server (default 20)"},
 	{"K8S_GAHP_BURST", "request burst to each API server (default 40)"},

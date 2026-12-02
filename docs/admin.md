@@ -107,7 +107,7 @@ name.
 | `K8S_GAHP_DISK_LIMIT` | false | also limit ephemeral storage to `RequestDisk` |
 | `K8S_GAHP_STAGE_TIMEOUT` | 21600 | seconds a started pod waits for its inputs |
 | `K8S_GAHP_COLLECT_TIMEOUT` | 86400 | seconds a finished pod waits for its outputs to be taken |
-| `K8S_GAHP_STATE_DIR` | `~/.k8s_gahp` | per-user record of finished jobs |
+| `K8S_GAHP_STATE_DIR` | `~/.k8s_gahp` | per-user record of finished jobs and the key that signs the user's pods; must be the user's own, writable by no one else |
 | `K8S_GAHP_CLEANUP` | true | delete pods once their outputs are delivered |
 | `K8S_GAHP_MAX_TRANSFERS` | 8 | concurrent stage-ins and stage-outs per GAHP |
 | `K8S_GAHP_QPS`, `K8S_GAHP_BURST` | 20, 40 | requests per second (and burst) to each API server |
@@ -210,9 +210,18 @@ off; the GAHP warns at startup otherwise.
   `batch kubernetes kubernetes/<namespace>/<pod>`. Pods carry the label
   `app.kubernetes.io/managed-by=k8s-gahp` and
   `k8s-gahp.htcondor.org/user=<user>`.
+- **Signed pods.** The GAHP signs what it records on each pod with a key
+  in the state directory (`pod-signing.key`), and ignores pods whose
+  signature does not verify: anyone who can create or patch pods in the
+  namespace cannot make it read or write the user's files. It does not
+  stop them tampering with the job itself; do not share job namespaces
+  with untrusted principals.
 - **Restarts.** Everything needed to finish a job is on its pod, so a
-  restarted GAHP finishes jobs an earlier one started.
-- **Removal.** `condor_rm` deletes the pod.
+  restarted GAHP finishes jobs an earlier one started, provided it has the
+  same state directory (the key). Deleting `pod-signing.key` holds every
+  job in flight.
+- **Removal.** `condor_rm` deletes the pod, if it is this GAHP's for this
+  user and in an allowed namespace.
 - **Holds.**
 
   | Reason | Cause |
@@ -226,3 +235,6 @@ off; the GAHP warns at startup otherwise.
   | `the Kubernetes identity ... may not create pods/exec in namespace ...` | RBAC |
   | `namespace X is not allowed on this access point` | `K8S_GAHP_ALLOWED_NAMESPACES` |
   | `Pod ... no longer exists` | the pod was deleted outside HTCondor |
+  | `Pod ... carries no signature from this access point's k8s_gahp` | made by k8s_gahp v0.1.0, or not by this GAHP |
+  | `Pod ...'s annotations fail verification` | made by another access point or someone else, or changed since |
+  | `state directory ...` or `signing key ...` | `K8S_GAHP_STATE_DIR` is not the user's, is writable by others, or its key is unsafe |
