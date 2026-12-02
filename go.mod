@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/PelicanPlatform/classad v0.46.1
-	github.com/bbockelm/golang-gahp v0.0.0-20261201195321-597a0612c9c6
+	github.com/bbockelm/golang-gahp v0.0.0-20261202003236-337617494755
 	github.com/htcondor/golang-htcondor v0.27.0
 	k8s.io/api v0.37.3
 	k8s.io/apimachinery v0.37.3
