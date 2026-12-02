@@ -1,0 +1,101 @@
+name: Release
+
+# On a v* tag: static linux binaries and RPM/DEB packages for amd64 and
+# arm64, with SHA-256 checksums, attached to the GitHub Release for the
+# tag. workflow_dispatch builds everything without publishing (a dry run).
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build linux/${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # git describe for non-tag builds
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+
+      - name: Determine version
+        id: ver
+        run: |
+          # A tag is the release version (v1.2.3); the binary's default
+          # runner image is ghcr.io/bbockelm/k8s-gahp-runner:<this>, which
+          # release-container.yml pushes for the same tag.
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$(git describe --tags --always --dirty)" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install nfpm (version pinned in .github/tools)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          (cd .github/tools && GOWORK=off go build -o "$RUNNER_TEMP/bin/nfpm" github.com/goreleaser/nfpm/v2/cmd/nfpm)
+
+      - name: Build and package
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          make build-release PKG_ARCH="$ARCH" VERSION="$VERSION"
+          make rpm deb PKG_ARCH="$ARCH" VERSION="$VERSION" NFPM="$RUNNER_TEMP/bin/nfpm"
+          mkdir -p artifacts
+          name="k8s_gahp-${VERSION}-linux-${ARCH}"
+          cp "dist/k8s_gahp-linux-${ARCH}" k8s_gahp
+          tar -czf "artifacts/${name}.tar.gz" k8s_gahp LICENSE README.md
+          cp dist/*.rpm dist/*.deb artifacts/
+          (cd artifacts && for f in *; do sha256sum "$f" > "$f.sha256"; done)
+          ls -l artifacts
+
+      - name: Check the binary's version
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        if: matrix.arch == 'amd64'
+        run: |
+          got="$(dist/k8s_gahp-linux-amd64 --version)"
+          test "$got" = "k8s_gahp ${VERSION}" || { echo "version: $got"; exit 1; }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: k8s-gahp-${{ matrix.arch }}
+          path: artifacts/*
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Attach to GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+          merge-multiple: true
+      - run: ls -l artifacts
+      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          files: |
+            artifacts/*.tar.gz
+            artifacts/*.rpm
+            artifacts/*.deb
+            artifacts/*.sha256
+          fail_on_unmatched_files: true
