@@ -1,0 +1,89 @@
+# Package definition for k8s-gahp, built by `make rpm` / `make deb`.
+name: k8s-gahp
+arch: ${PKG_ARCH}
+platform: linux
+version: ${PKG_VERSION}
+release: ${PKG_RELEASE}
+version_schema: none
+section: net
+priority: optional
+maintainer: ${PKG_MAINTAINER}
+description: |
+  HTCondor GAHP that runs grid-universe jobs as Kubernetes pods.
+
+  With KUBERNETES_GAHP pointing at it, condor_gridmanager sends
+  `grid_resource = batch kubernetes` jobs to k8s_gahp, which runs each job
+  in a pod of the job's own image and moves its files through the
+  Kubernetes API. The configuration file ships with everything commented
+  out; nothing changes until an administrator turns it on.
+vendor: ${PKG_VENDOR}
+homepage: https://github.com/bbockelm/k8s-gahp
+license: Apache-2.0
+
+depends:
+  # The gridmanager starts k8s_gahp; without HTCondor it is never run.
+  - condor
+
+contents:
+  # Staged by `make rpm`/`make deb` (PKG_STAGE). nfpm expands environment
+  # variables in scalar fields but globs contents.src literally, so this
+  # path and the Makefile's PKG_STAGE are one fact written twice.
+  - src: packaging/staging/k8s_gahp
+    dst: /usr/libexec/condor/k8s_gahp
+    file_info:
+      mode: 0755
+
+  - src: packaging/50-k8s-gahp.conf
+    dst: /etc/condor/config.d/50-k8s-gahp.conf
+    type: config|noreplace
+    file_info:
+      mode: 0644
+
+  # Documentation. The deb packager leaves out entries typed doc or
+  # license, so each has an untyped copy for deb; Debian keeps the
+  # license as /usr/share/doc/<package>/copyright.
+  - src: README.md
+    dst: /usr/share/doc/k8s-gahp/README.md
+    type: doc
+    packager: rpm
+    file_info:
+      mode: 0644
+  - src: DESIGN.md
+    dst: /usr/share/doc/k8s-gahp/DESIGN.md
+    type: doc
+    packager: rpm
+    file_info:
+      mode: 0644
+  - src: docs/admin.md
+    dst: /usr/share/doc/k8s-gahp/admin.md
+    type: doc
+    packager: rpm
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/k8s-gahp/LICENSE
+    type: license
+    packager: rpm
+    file_info:
+      mode: 0644
+
+  - src: README.md
+    dst: /usr/share/doc/k8s-gahp/README.md
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: DESIGN.md
+    dst: /usr/share/doc/k8s-gahp/DESIGN.md
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: docs/admin.md
+    dst: /usr/share/doc/k8s-gahp/admin.md
+    packager: deb
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/doc/k8s-gahp/copyright
+    packager: deb
+    file_info:
+      mode: 0644
