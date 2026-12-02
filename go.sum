@@ -2,8 +2,8 @@ github.com/PelicanPlatform/classad v0.46.1 h1:R7GDBnOq/bm9CeSdec3dvhT9VBcSxxJPl0
 github.com/PelicanPlatform/classad v0.46.1/go.mod h1:PEBQZp1N+KqUcAPMWhHqdCq+P5OSEYT2V14SeiXVM04=
 github.com/armon/go-socks5 v0.0.0-20160902184237-e75332964ef5 h1:0CwZNZbxp69SHPdPJAN/hZIm0C4OItdklCFmMRWYpio=
 github.com/armon/go-socks5 v0.0.0-20160902184237-e75332964ef5/go.mod h1:wHh0iHkYZB8zMSxRWpUBQtwG5a7fFgvEO+odwuTv2gs=
-github.com/bbockelm/golang-gahp v0.0.0-20261202021115-4db7169566a4 h1:s9xvHgcbBSIHVJZuKX7zxzsqFs/fdGTQde5+1a6EV4E=
-github.com/bbockelm/golang-gahp v0.0.0-20261202021115-4db7169566a4/go.mod h1:dDz3NNPqFIzTW4MY4Uw4m++rBm5gfjIhMR+5BYLkiHo=
+github.com/bbockelm/golang-gahp v0.1.0 h1:DlexV2eErJYRd91RHeK+16WEahUBpgaOds/ciwi2acg=
+github.com/bbockelm/golang-gahp v0.1.0/go.mod h1:dDz3NNPqFIzTW4MY4Uw4m++rBm5gfjIhMR+5BYLkiHo=
 github.com/bbockelm/gosssd v0.0.4 h1:VfPc8eqINew99vwq3+si4FC+tpcauXrSntGmaii4zqY=
 github.com/bbockelm/gosssd v0.0.4/go.mod h1:Hz8jIcIkQnFmA/ekP2ZWpnPqmyIxftPPFsi+Y3wqRL0=
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
