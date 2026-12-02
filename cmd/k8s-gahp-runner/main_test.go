@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -273,5 +274,51 @@ func TestTarRefusesEscapesAndSkipsInnerSymlinks(t *testing.T) {
 	got := readTar(t, &buf)
 	if _, ok := got["d/link"]; ok || got["d/real"] != "r" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// A FIFO left under an output's name does not block collection (which would
+// hold one of the GAHP's transfer slots until the collect timeout): it is
+// reported missing, and skipped inside a directory.
+func TestTarDoesNotBlockOnFIFOs(t *testing.T) {
+	setup(t)
+	if err := syscall.Mkfifo(filepath.Join(scratchDir, "out"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(scratchDir, "d"), 0o755)
+	os.WriteFile(filepath.Join(scratchDir, "d", "ok"), []byte("ok"), 0o644)
+	if err := syscall.Mkfifo(filepath.Join(scratchDir, "d", "fifo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	os.Symlink("out", filepath.Join(scratchDir, "link"))
+	type res struct {
+		got map[string]string
+		err error
+	}
+	done := make(chan res, 1)
+	go func() {
+		var buf bytes.Buffer
+		err := writeOutputs(&buf, []string{"--", "out", "link", "d"})
+		done <- res{readTar(t, &buf), err}
+	}()
+	var r res
+	select {
+	case r = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("tar blocked on a FIFO")
+	}
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	if r.got["d/ok"] != "ok" {
+		t.Fatalf("got %q", r.got)
+	}
+	if _, ok := r.got["d/fifo"]; ok {
+		t.Fatal("a FIFO inside a directory was sent")
+	}
+	var m proto.Missing
+	json.Unmarshal([]byte(r.got[proto.TarMissing]), &m)
+	if !reflect.DeepEqual(m.Paths, []string{"out (not a regular file)", "link (not a regular file)"}) {
+		t.Fatalf("missing %v", m.Paths)
 	}
 }

@@ -110,7 +110,10 @@ type Config struct {
 	FileMode fs.FileMode
 	// Resync re-examines every pod this often, retrying stalled work.
 	Resync time.Duration
-	Logger *slog.Logger
+	// StallTimeout abandons (and retries) a transfer that has moved no data
+	// for this long.
+	StallTimeout time.Duration
+	Logger       *slog.Logger
 }
 
 // cluster is one API server and identity, with its watches.
@@ -172,6 +175,9 @@ func New(cs kubernetes.Interface, ex Execer, cfg Config, initErr error) *Backend
 	}
 	if cfg.DefaultNamespace == "" {
 		cfg.DefaultNamespace = "default"
+	}
+	if cfg.StallTimeout <= 0 {
+		cfg.StallTimeout = 10 * time.Minute
 	}
 	log := cfg.Logger
 	if log == nil {
@@ -748,13 +754,15 @@ func (b *Backend) stageIn(c *cluster, pod *corev1.Pod) error {
 	}
 	defer b.release()
 	start := time.Now()
+	ctx, progress, stop := watchStall(b.ctx, b.cfg.StallTimeout)
+	defer stop()
 	pr, pw := io.Pipe()
 	go func() { pw.CloseWithError(writeInputs(pw, tr.Inputs)) }()
 	var out strings.Builder
-	err = c.exec.Exec(b.ctx, pod.Namespace, pod.Name, proto.StagerContainer, []string{proto.StagerRunner, "untar"}, pr, &out)
+	err = c.exec.Exec(ctx, pod.Namespace, pod.Name, proto.StagerContainer, []string{proto.StagerRunner, "untar"}, progressReader{pr, progress}, &out)
 	pr.CloseWithError(errors.New("exec ended"))
 	if err != nil {
-		return fmt.Errorf("staging inputs into %s: %w", key(pod.Namespace, pod.Name), err)
+		return fmt.Errorf("staging inputs into %s: %w", key(pod.Namespace, pod.Name), stallCause(ctx, err))
 	}
 	if err := b.annotate(b.ctx, c, pod, map[string]string{podspec.AnnotStaged: "true"}); err != nil {
 		return err
@@ -783,6 +791,8 @@ func (b *Backend) collect(c *cluster, pod *corev1.Pod, term *corev1.ContainerSta
 	}
 	defer b.release()
 	start := time.Now()
+	ctx, progress, stop := watchStall(b.ctx, b.cfg.StallTimeout)
+	defer stop()
 	pr, pw := io.Pipe()
 	type rd struct {
 		res     *Result
@@ -795,11 +805,11 @@ func (b *Backend) collect(c *cluster, pod *corev1.Pod, term *corev1.ContainerSta
 		_, _ = io.Copy(io.Discard, pr) // let the exec finish on a read error
 		done <- rd{res, gotExit, err}
 	}()
-	err = c.exec.Exec(b.ctx, pod.Namespace, pod.Name, proto.StagerContainer, args, nil, pw)
+	err = c.exec.Exec(ctx, pod.Namespace, pod.Name, proto.StagerContainer, args, nil, progressWriter{pw, progress})
 	pw.CloseWithError(err)
 	r := <-done
 	if err != nil {
-		return fmt.Errorf("collecting outputs from %s: %w", key(pod.Namespace, pod.Name), err)
+		return fmt.Errorf("collecting outputs from %s: %w", key(pod.Namespace, pod.Name), stallCause(ctx, err))
 	}
 	if r.err != nil {
 		return fmt.Errorf("collecting outputs from %s: %w", key(pod.Namespace, pod.Name), r.err)
@@ -829,7 +839,9 @@ func (b *Backend) collect(c *cluster, pod *corev1.Pod, term *corev1.ContainerSta
 // locally, deletes the pod.
 func (b *Backend) finish(c *cluster, pod *corev1.Pod) error {
 	if pod.Status.Phase == corev1.PodRunning {
-		err := c.exec.Exec(b.ctx, pod.Namespace, pod.Name, proto.StagerContainer, []string{proto.StagerRunner, "finish"}, nil, io.Discard)
+		ctx, cancel := context.WithTimeout(b.ctx, 2*time.Minute)
+		err := c.exec.Exec(ctx, pod.Namespace, pod.Name, proto.StagerContainer, []string{proto.StagerRunner, "finish"}, nil, io.Discard)
+		cancel()
 		if err != nil && !apierrors.IsNotFound(err) {
 			b.log.Warn("could not release the stager; it will time out", "pod", key(pod.Namespace, pod.Name), "err", err)
 		}

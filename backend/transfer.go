@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -12,6 +13,9 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/httpstream"
@@ -37,20 +41,31 @@ type RESTExecer struct {
 	Config *rest.Config
 }
 
+// cappedBuffer keeps the first max bytes written. A cancelled exec returns
+// while client-go may still be copying stderr into it, hence the lock.
 type cappedBuffer struct {
-	bytes.Buffer
+	mu  sync.Mutex
+	buf bytes.Buffer
 	max int
 }
 
 func (c *cappedBuffer) Write(p []byte) (int, error) {
-	if room := c.max - c.Len(); room > 0 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if room := c.max - c.buf.Len(); room > 0 {
 		if len(p) > room {
-			c.Buffer.Write(p[:room])
+			c.buf.Write(p[:room])
 		} else {
-			c.Buffer.Write(p)
+			c.buf.Write(p)
 		}
 	}
 	return len(p), nil
+}
+
+func (c *cappedBuffer) String() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.buf.String()
 }
 
 func (e *RESTExecer) Exec(ctx context.Context, ns, pod, container string, cmd []string, stdin io.Reader, stdout io.Writer) error {
@@ -262,4 +277,68 @@ func writeAtomic(p string, r io.Reader, perm fs.FileMode) error {
 		return err
 	}
 	return nil
+}
+
+// errStalled is the cause of a transfer abandoned for moving no data.
+var errStalled = errors.New("no data moved")
+
+// watchStall returns a context that is cancelled once progress has not
+// been called for d. stop releases it.
+func watchStall(parent context.Context, d time.Duration) (ctx context.Context, progress func(), stop func()) {
+	ctx, cancel := context.WithCancelCause(parent)
+	var last atomic.Int64
+	last.Store(time.Now().UnixNano())
+	done := make(chan struct{})
+	go func() {
+		t := time.NewTicker(max(d/10, time.Millisecond))
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if time.Since(time.Unix(0, last.Load())) > d {
+					cancel(fmt.Errorf("%w for %v", errStalled, d))
+					return
+				}
+			}
+		}
+	}()
+	return ctx, func() { last.Store(time.Now().UnixNano()) }, func() { close(done); cancel(nil) }
+}
+
+// stallCause explains err by a stall, when one cancelled ctx.
+func stallCause(ctx context.Context, err error) error {
+	if c := context.Cause(ctx); errors.Is(c, errStalled) {
+		return fmt.Errorf("%w (%v)", c, err)
+	}
+	return err
+}
+
+type progressReader struct {
+	r        io.Reader
+	progress func()
+}
+
+func (p progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	if n > 0 {
+		p.progress()
+	}
+	return n, err
+}
+
+type progressWriter struct {
+	w        io.Writer
+	progress func()
+}
+
+func (p progressWriter) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	if n > 0 {
+		p.progress()
+	}
+	return n, err
 }

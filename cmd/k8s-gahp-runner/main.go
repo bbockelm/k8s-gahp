@@ -520,7 +520,12 @@ func writeOutputs(w io.Writer, args []string) error {
 			continue
 		}
 		if !fi.IsDir() {
-			if err := addFile(tw, rel, root, fi); err != nil {
+			err := addFile(tw, rel, root)
+			if errors.Is(err, errNotRegular) {
+				missing = append(missing, p+" (not a regular file)")
+				continue
+			}
+			if err != nil {
 				return err
 			}
 			continue
@@ -535,12 +540,11 @@ func writeOutputs(w io.Writer, args []string) error {
 			case d.IsDir():
 				return tw.WriteHeader(&tar.Header{Name: name + "/", Typeflag: tar.TypeDir, Mode: 0o755})
 			case d.Type().IsRegular():
-				info, err := d.Info()
-				if err != nil {
+				if err := addFile(tw, name, fp); !errors.Is(err, errNotRegular) {
 					return err
 				}
-				return addFile(tw, name, fp, info)
-			default: // symlinks and devices inside a directory are skipped
+				return nil
+			default: // symlinks, FIFOs and devices inside a directory are skipped
 				return nil
 			}
 		})
@@ -562,12 +566,28 @@ func writeOutputs(w io.Writer, args []string) error {
 	return tw.Close()
 }
 
-func addFile(tw *tar.Writer, name, p string, fi fs.FileInfo) error {
-	f, err := os.Open(p)
+var errNotRegular = errors.New("not a regular file")
+
+// addFile adds the regular file at p. The job leaves the scratch directory
+// behind, so p may be anything: it is opened without blocking (a FIFO would
+// block the open until a writer came, which never does) and checked to be
+// a regular file through the open descriptor.
+func addFile(tw *tar.Writer, name, p string) error {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOCTTY, 0)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return errNotRegular
+	}
+	if err := syscall.SetNonblock(int(f.Fd()), false); err != nil {
+		return err
+	}
 	if err := tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: int64(fi.Mode().Perm()), Size: fi.Size(), ModTime: fi.ModTime()}); err != nil {
 		return err
 	}

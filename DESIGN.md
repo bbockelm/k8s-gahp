@@ -64,7 +64,8 @@ Pod defaults: `restartPolicy: Never`, `automountServiceAccountToken: false`,
      delete the pod (UID precondition).
    - failures retry with backoff; the latest is reported by Status as an
      error, so the gridmanager holds the job after
-     `BATCH_GAHP_CHECK_STATUS_ATTEMPTS`.
+     `BATCH_GAHP_CHECK_STATUS_ATTEMPTS`. A transfer that moves no data for
+     10 minutes is abandoned and retried.
 3. **Status** only reads: the state record, else the pod (cache, then API).
    | Pod | JobStatus |
    |---|---|
@@ -144,9 +145,9 @@ The gridmanager copies only some attributes into the submit ad; others need
 
 | Suite | What |
 |---|---|
-| `cmd/k8s-gahp-runner` | the runner's run/stage/untar/tar cycle, timeouts, signals, path escapes |
+| `cmd/k8s-gahp-runner` | the runner's run/stage/untar/tar cycle, timeouts, signals, path escapes, FIFOs under output names |
 | `internal/jobspec`, `internal/podspec` | ad parsing, CERequirements, the pod, templates, patches |
-| `backend` | status mapping, output extraction (escapes, symlinks in Iwd), idempotent submit, permission check, signing: planted, tampered, copied and recreated pods, forged results, cancel limits, the key's checks (fake clientset) |
+| `backend` | status mapping, output extraction (escapes, symlinks in Iwd), idempotent submit, permission check, signing: planted, tampered, copied and recreated pods, forged results, cancel limits, the key's checks, stalled transfers (fake clientset) |
 | `test/k3s` | k3s in Docker: a full job, all-outputs, missing output, bad image, OOM, runtime limit, cancel, 64 MiB round trip, a second GAHP finishing the first's job, pod templates, a tampered pod held |
 | `test/condor` | a mini HTCondor pool with the real gridmanager and k3s: a job with remaps and exit code, a held bad image, `condor_rm`, the GAHP killed mid-job |
 

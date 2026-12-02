@@ -34,12 +34,18 @@ type fakeStager struct {
 	got     map[string]string
 	outputs map[string]string
 	exit    proto.Exit
+	block   bool // hang until the context ends
 }
 
-func (f *fakeStager) Exec(_ context.Context, _, pod, _ string, cmd []string, stdin io.Reader, stdout io.Writer) error {
+func (f *fakeStager) Exec(ctx context.Context, _, pod, _ string, cmd []string, stdin io.Reader, stdout io.Writer) error {
 	f.mu.Lock()
 	f.calls = append(f.calls, pod+" "+cmd[1])
+	block := f.block
 	f.mu.Unlock()
+	if block {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	switch cmd[1] {
 	case "untar":
 		tr := tar.NewReader(stdin)
@@ -458,6 +464,29 @@ func TestCancelOnlyDeletesOwnPods(t *testing.T) {
 	}
 	if strings.Join(deleted, ",") != name+",old-unsigned" {
 		t.Fatalf("deleted %v", deleted)
+	}
+}
+
+// A transfer that moves no data is abandoned, not left holding a slot.
+func TestStalledTransferIsAbandoned(t *testing.T) {
+	cs := fakeCluster(true)
+	st := &fakeStager{block: true}
+	b := New(cs, st, Config{
+		Pod:          podspec.Config{RunnerImage: "r", DefaultImage: "alpine", User: "alice"},
+		StateDir:     t.TempDir(),
+		StallTimeout: 200 * time.Millisecond,
+	}, nil)
+	t.Cleanup(b.Close)
+	_, ns, name := submitAd(t, b, newIwd(t), "")
+	done := make(chan error, 1)
+	go func() { done <- b.stageIn(b.def, getPod(t, cs, ns, name)) }()
+	select {
+	case err := <-done:
+		if err == nil || !errors.Is(err, errStalled) {
+			t.Fatalf("got %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a stalled stage-in was not abandoned")
 	}
 }
 
