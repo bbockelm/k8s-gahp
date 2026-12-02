@@ -76,6 +76,9 @@ func TestCERequirements(t *testing.T) {
 	if s.Executable != "/bin/hostname" || s.StagedExecutable || len(s.Inputs) != 0 {
 		t.Fatalf("%+v", s)
 	}
+	if v, ok := s.value("Other"); !ok || v.String() != "true" {
+		t.Errorf("an =?= term was not read: %v %v", v, ok)
+	}
 	if s.MilliCPU != 2500 || s.DiskKB != 1048576 || s.Image != "busybox" || s.Namespace != "top-level-wins" {
 		t.Fatalf("%+v", s)
 	}

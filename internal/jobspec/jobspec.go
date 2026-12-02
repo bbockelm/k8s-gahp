@@ -21,7 +21,6 @@ import (
 	"path"
 	"strings"
 
-	"github.com/PelicanPlatform/classad/ast"
 	"github.com/PelicanPlatform/classad/classad"
 
 	"github.com/bbockelm/golang-gahp/blah"
@@ -92,21 +91,11 @@ type Spec struct {
 	// K8sContext), overriding the GAHP's: one GAHP may serve several.
 	Kubeconfig, Context string
 
-	ceReq map[string]classad.Value
-	ad    *classad.ClassAd
+	ad *classad.ClassAd
 }
 
 // value looks name up as a top-level attribute, then in CERequirements.
-func (s *Spec) value(name string) (classad.Value, bool) {
-	if _, ok := s.ad.Lookup(name); ok {
-		v := s.ad.EvaluateAttr(name)
-		if !v.IsUndefined() && !v.IsError() {
-			return v, true
-		}
-	}
-	v, ok := s.ceReq[strings.ToLower(name)]
-	return v, ok
-}
+func (s *Spec) value(name string) (classad.Value, bool) { return blah.JobAttr(s.ad, name) }
 
 func (s *Spec) str(name string) string {
 	if v, ok := s.value(name); ok {
@@ -145,48 +134,6 @@ func (s *Spec) boolean(name string, def bool) bool {
 	return def
 }
 
-// ceRequirements collects `attr == literal` terms of a conjunction.
-func ceRequirements(ad *classad.ClassAd) map[string]classad.Value {
-	out := map[string]classad.Value{}
-	e, ok := ad.Lookup("CERequirements")
-	if !ok {
-		return out
-	}
-	var walk func(ast.Expr)
-	walk = func(n ast.Expr) {
-		b, ok := n.(*ast.BinaryOp)
-		if !ok {
-			return
-		}
-		switch b.Op {
-		case "&&":
-			walk(b.Left)
-			walk(b.Right)
-		case "==", "=?=":
-			ref, ok := b.Left.(*ast.AttributeReference)
-			if !ok {
-				return
-			}
-			var v classad.Value
-			switch lit := b.Right.(type) {
-			case *ast.StringLiteral:
-				v = classad.NewStringValue(lit.Value)
-			case *ast.IntegerLiteral:
-				v = classad.NewIntValue(lit.Value)
-			case *ast.RealLiteral:
-				v = classad.NewRealValue(lit.Value)
-			case *ast.BooleanLiteral:
-				v = classad.NewBoolValue(lit.Value)
-			default:
-				return
-			}
-			out[strings.ToLower(ref.Name)] = v
-		}
-	}
-	walk(e.AST())
-	return out
-}
-
 func isURL(s string) bool {
 	u, err := url.Parse(s)
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
@@ -206,7 +153,7 @@ func cleanRemote(p string) (string, error) {
 
 // Parse builds a Spec from a BLAH_JOB_SUBMIT ad.
 func Parse(ad *classad.ClassAd) (*Spec, error) {
-	s := &Spec{ad: ad, ceReq: ceRequirements(ad)}
+	s := &Spec{ad: ad}
 	s.Iwd = s.str("Iwd")
 	if s.Iwd == "" || !path.IsAbs(s.Iwd) {
 		return nil, fmt.Errorf("submit ad needs an absolute Iwd, got %q", s.Iwd)
