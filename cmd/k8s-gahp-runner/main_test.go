@@ -1,0 +1,277 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bbockelm/k8s-gahp/internal/proto"
+)
+
+func setup(t *testing.T) {
+	t.Helper()
+	scratchDir, controlDir = t.TempDir(), t.TempDir()
+	pollEvery = 10 * time.Millisecond
+}
+
+func tarOf(t *testing.T, files map[string]string) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	names := make([]string, 0, len(files))
+	for n := range files {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if strings.HasSuffix(n, "/") {
+			tw.WriteHeader(&tar.Header{Name: n, Typeflag: tar.TypeDir, Mode: 0o755})
+			continue
+		}
+		tw.WriteHeader(&tar.Header{Name: n, Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(files[n]))})
+		tw.Write([]byte(files[n]))
+	}
+	tw.Close()
+	return &buf
+}
+
+func readTar(t *testing.T, r io.Reader) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	tr := tar.NewReader(r)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return out
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(tr)
+		out[h.Name] = string(b)
+	}
+}
+
+// runAsync runs the job and returns a channel with run's result.
+func runAsync(t *testing.T, job proto.Job, argv ...string) chan int {
+	t.Helper()
+	b, _ := json.Marshal(job)
+	t.Setenv(proto.Env, string(b))
+	ch := make(chan int, 1)
+	go func() {
+		code, err := run(append([]string{"--"}, argv...))
+		if err != nil {
+			t.Log("run:", err)
+		}
+		ch <- code
+	}()
+	return ch
+}
+
+func waitExit(t *testing.T) proto.Exit {
+	t.Helper()
+	p := filepath.Join(controlDir, proto.ExitFile)
+	deadline := time.Now().Add(20 * time.Second)
+	for !exists(p) {
+		if time.Now().After(deadline) {
+			t.Fatal("job never finished")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	var ex proto.Exit
+	b, _ := os.ReadFile(p)
+	if err := json.Unmarshal(b, &ex); err != nil {
+		t.Fatal(err)
+	}
+	return ex
+}
+
+func TestFullCycle(t *testing.T) {
+	setup(t)
+	script := "#!/bin/sh\necho out:$1:$FOO; echo err >&2; cat; mkdir -p d/e; echo deep > d/e/f; echo r > result; exit 3\n"
+	if err := untar(tarOf(t, map[string]string{"job.sh": script, proto.Stdin: "from-stdin\n", "sub/": "", "sub/in.txt": "x"})); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FOO", "bar")
+	ch := runAsync(t, proto.Job{Stdin: proto.Stdin, Stdout: proto.Stdout, Stderr: proto.Stderr, StagedExecutable: true, StageTimeout: 5, CollectTimeout: 30}, "job.sh", "a b")
+	ex := waitExit(t)
+	if ex.ExitCode != 3 || ex.Signal != 0 || ex.Error != "" {
+		t.Fatalf("exit %+v", ex)
+	}
+	var buf bytes.Buffer
+	if err := writeOutputs(&buf, []string{"--", proto.Stdout, proto.Stderr, "d", "result", "nope"}); err != nil {
+		t.Fatal(err)
+	}
+	got := readTar(t, &buf)
+	if got[proto.Stdout] != "out:a b:bar\nfrom-stdin\n" || got[proto.Stderr] != "err\n" || got["d/e/f"] != "deep\n" || got["result"] != "r\n" {
+		t.Fatalf("outputs %q", got)
+	}
+	var m proto.Missing
+	json.Unmarshal([]byte(got[proto.TarMissing]), &m)
+	if !reflect.DeepEqual(m.Paths, []string{"nope"}) {
+		t.Fatalf("missing %v", m.Paths)
+	}
+	if !strings.Contains(got[proto.TarExit], `"exitCode":3`) {
+		t.Fatalf("exit record %s", got[proto.TarExit])
+	}
+	if code := <-ch; code != 3 {
+		t.Fatalf("run exited %d, want the job's 3", code)
+	}
+}
+
+func TestAllOutputsAndMergedStreams(t *testing.T) {
+	setup(t)
+	if err := untar(tarOf(t, map[string]string{"old.txt": "o", "changed.txt": "1"})); err != nil {
+		t.Fatal(err)
+	}
+	ch := runAsync(t, proto.Job{Stdout: proto.Stdout, Stderr: proto.Stdout, StageTimeout: 5, CollectTimeout: 30},
+		"/bin/sh", "-c", "echo 1; echo 2 >&2; echo 22 > changed.txt; echo n > new.txt")
+	<-ch
+	var buf bytes.Buffer
+	if err := writeOutputs(&buf, []string{"--all"}); err != nil {
+		t.Fatal(err)
+	}
+	got := readTar(t, &buf)
+	delete(got, proto.TarExit)
+	delete(got, proto.TarMissing)
+	want := map[string]string{"changed.txt": "22\n", "new.txt": "n\n", proto.Stdout: "1\n2\n"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestTimeoutAndSignal(t *testing.T) {
+	setup(t)
+	untar(tarOf(t, nil))
+	ch := runAsync(t, proto.Job{MaxSeconds: 1, StageTimeout: 5, CollectTimeout: 30}, "/bin/sh", "-c", "sleep 30")
+	ex := waitExit(t)
+	if !ex.TimedOut || ex.Signal == 0 {
+		t.Fatalf("exit %+v", ex)
+	}
+	if code := <-ch; code != 128+ex.Signal {
+		t.Fatalf("run exited %d", code)
+	}
+}
+
+func TestStartFailureIsRecorded(t *testing.T) {
+	setup(t)
+	untar(tarOf(t, nil))
+	ch := runAsync(t, proto.Job{StageTimeout: 5, CollectTimeout: 30}, "/no/such/program")
+	if ex := waitExit(t); ex.Error == "" {
+		t.Fatalf("exit %+v", ex)
+	}
+	if code := <-ch; code != 127 {
+		t.Fatalf("run exited %d", code)
+	}
+}
+
+func TestStageTimeout(t *testing.T) {
+	setup(t)
+	ch := runAsync(t, proto.Job{Stdout: proto.Stdout, StageTimeout: 1, CollectTimeout: 30}, "/bin/sh", "-c", "echo ran")
+	if code := <-ch; code != 127 {
+		t.Fatalf("run exited %d, want 127", code)
+	}
+	if ex := waitExit(t); !strings.Contains(ex.Error, "inputs never arrived") {
+		t.Fatalf("exit %+v", ex)
+	}
+	if exists(filepath.Join(scratchDir, proto.Stdout)) {
+		t.Fatal("the job ran without inputs")
+	}
+}
+
+func TestStageWaitsForCollection(t *testing.T) {
+	setup(t)
+	b, _ := json.Marshal(proto.Job{CollectTimeout: 1})
+	t.Setenv(proto.Env, string(b))
+	ch := make(chan int, 1)
+	go func() { code, _ := stage(); ch <- code }()
+	select {
+	case <-ch:
+		t.Fatal("stage exited before the job ended")
+	case <-time.After(1500 * time.Millisecond): // no exit record: no timeout
+	}
+	touch(filepath.Join(controlDir, proto.Collected))
+	if code := <-ch; code != 0 {
+		t.Fatalf("stage exited %d", code)
+	}
+
+	setup(t)
+	writeJSON(filepath.Join(controlDir, proto.ExitFile), proto.Exit{})
+	if code, err := stage(); code != 3 || err == nil {
+		t.Fatalf("stage after an uncollected job: %d %v", code, err)
+	}
+}
+
+func TestTarWithoutExitRecord(t *testing.T) {
+	setup(t)
+	os.WriteFile(filepath.Join(scratchDir, "partial"), []byte("p"), 0o644)
+	var buf bytes.Buffer
+	if err := writeOutputs(&buf, []string{"--", "partial"}); err != nil {
+		t.Fatal(err)
+	}
+	got := readTar(t, &buf)
+	if _, ok := got[proto.TarExit]; ok || got["partial"] != "p" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestUntarIsOnceOnly(t *testing.T) {
+	setup(t)
+	if err := untar(tarOf(t, map[string]string{"a": "1"})); err != nil {
+		t.Fatal(err)
+	}
+	if err := untar(tarOf(t, map[string]string{"a": "2"})); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(scratchDir, "a")); string(b) != "1" {
+		t.Fatalf("second stage-in overwrote the inputs: %q", b)
+	}
+}
+
+func TestUntarRejectsEscapes(t *testing.T) {
+	for _, name := range []string{"../x", "/etc/x", "a/../../x"} {
+		setup(t)
+		if err := untar(tarOf(t, map[string]string{name: "x"})); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	setup(t)
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	tw.WriteHeader(&tar.Header{Name: "link", Typeflag: tar.TypeSymlink, Linkname: "/etc/passwd"})
+	tw.Close()
+	if err := untar(&buf); err == nil {
+		t.Error("symlink accepted")
+	}
+}
+
+func TestTarRefusesEscapesAndSkipsInnerSymlinks(t *testing.T) {
+	setup(t)
+	untar(tarOf(t, nil))
+	writeJSON(filepath.Join(controlDir, proto.ExitFile), proto.Exit{})
+	if err := writeOutputs(io.Discard, []string{"--", "../etc"}); err == nil {
+		t.Error("../etc accepted")
+	}
+	if err := writeOutputs(io.Discard, []string{"--", proto.TarExit}); err == nil {
+		t.Error("control name accepted")
+	}
+	os.MkdirAll(filepath.Join(scratchDir, "d"), 0o755)
+	os.WriteFile(filepath.Join(scratchDir, "d", "real"), []byte("r"), 0o644)
+	os.Symlink("/etc/passwd", filepath.Join(scratchDir, "d", "link"))
+	var buf bytes.Buffer
+	if err := writeOutputs(&buf, []string{"--", "d"}); err != nil {
+		t.Fatal(err)
+	}
+	got := readTar(t, &buf)
+	if _, ok := got["d/link"]; ok || got["d/real"] != "r" {
+		t.Fatalf("got %q", got)
+	}
+}

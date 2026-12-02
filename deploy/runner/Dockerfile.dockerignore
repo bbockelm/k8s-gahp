@@ -1,0 +1,6 @@
+*
+!go.mod
+!go.sum
+!internal/proto/
+!cmd/k8s-gahp-runner/
+cmd/k8s-gahp-runner/*_test.go
