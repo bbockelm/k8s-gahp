@@ -92,6 +92,9 @@ type Backend struct {
 	namespaces map[string]*nsWatch
 	failures   map[string]error
 	execOK     map[string]error
+	// cancelled are jobs this GAHP deleted; their status is Removed
+	// whatever a lagging cache still shows.
+	cancelled map[string]bool
 }
 
 type nsWatch struct {
@@ -132,6 +135,7 @@ func New(cs kubernetes.Interface, ex Execer, cfg Config, initErr error) *Backend
 		namespaces: map[string]*nsWatch{},
 		failures:   map[string]error{},
 		execOK:     map[string]error{},
+		cancelled:  map[string]bool{},
 	}
 	if initErr == nil {
 		for range cfg.MaxTransfers * 2 {
@@ -324,6 +328,12 @@ func (b *Backend) Status(ctx context.Context, id string) (*classad.ClassAd, erro
 	if ad := b.loadState(ns, name); ad != nil {
 		return ad, nil
 	}
+	b.mu.Lock()
+	cancelled := b.cancelled[key(ns, name)]
+	b.mu.Unlock()
+	if cancelled {
+		return stateAd(id, blah.StatusRemoved), nil
+	}
 	if b.initErr != nil {
 		return nil, b.initErr
 	}
@@ -373,6 +383,7 @@ func (b *Backend) Cancel(ctx context.Context, id string) error {
 	b.removeState(ns, name)
 	b.mu.Lock()
 	delete(b.failures, key(ns, name))
+	b.cancelled[key(ns, name)] = true
 	b.mu.Unlock()
 	b.log.Info("pod deleted", "pod", key(ns, name))
 	return nil

@@ -251,7 +251,7 @@ func TestSubmitIsIdempotentAndChecked(t *testing.T) {
 	if err := b.Cancel(context.Background(), id1); err != nil {
 		t.Fatal(err)
 	}
-	if st, _ := b.Status(context.Background(), id1); attrInt(t, st, "JobStatus") != 5 {
+	if st, _ := b.Status(context.Background(), id1); attrInt(t, st, "JobStatus") != 3 {
 		t.Fatalf("after cancel: %v", st)
 	}
 }
