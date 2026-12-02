@@ -1,13 +1,13 @@
 name: Release
 
-# On a v* tag: static linux binaries and RPM/DEB packages for amd64 and
-# arm64, with SHA-256 checksums, attached to the GitHub Release for the
-# tag. workflow_dispatch builds everything without publishing (a dry run).
+# When a GitHub Release is published (`gh release create vX.Y.Z`, which
+# also creates the tag): static linux binaries and RPM/DEB packages for
+# amd64 and arm64, with SHA-256 checksums, attached to that release.
+# workflow_dispatch builds everything without publishing (a dry run).
 
 on:
-  push:
-    tags:
-      - 'v*'
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -35,7 +35,7 @@ jobs:
         run: |
           # A tag is the release version (v1.2.3); the binary's default
           # runner image is ghcr.io/bbockelm/k8s-gahp-runner:<this>, which
-          # release-container.yml pushes for the same tag.
+          # release-container.yml pushes for the same release.
           # The version reaches make and shell recipes unquoted: accept
           # only a plain version tag.
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
@@ -91,7 +91,7 @@ jobs:
 
   release:
     name: Attach to GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'release'
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -102,11 +102,10 @@ jobs:
           path: artifacts
           merge-multiple: true
       - run: ls -l artifacts
-      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
-        with:
-          files: |
-            artifacts/*.tar.gz
-            artifacts/*.rpm
-            artifacts/*.deb
-            artifacts/*.sha256
-          fail_on_unmatched_files: true
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh release upload "$TAG" --clobber -R "$GITHUB_REPOSITORY" \
+            artifacts/*.tar.gz artifacts/*.rpm artifacts/*.deb artifacts/*.sha256
