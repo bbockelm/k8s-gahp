@@ -13,24 +13,47 @@ to the Kubernetes API server; nothing in the cluster connects back to it.
   namespaces to `create`, `get`, `list`, `watch`, `patch` and `delete` pods
   and to `create pods/exec`. Submits are refused, with the missing verbs
   named, without them.
-- The runner image, pullable by the cluster.
+- The runner image, pullable by the cluster: `ghcr.io/bbockelm/k8s-gahp-runner`
+  (public), or a mirror of it.
 
 ## Install
 
+From the [GitHub releases](https://github.com/bbockelm/k8s-gahp/releases):
+
 ```
-make build
-install -m 0755 bin/k8s_gahp /usr/libexec/condor/k8s_gahp
-make runner-image   # then push it where the cluster can pull it
+dnf install ./k8s-gahp-<version>-1.x86_64.rpm      # or aarch64
+apt install ./k8s-gahp_<version>-1_amd64.deb       # or arm64
 ```
+
+The package installs `/usr/libexec/condor/k8s_gahp` and
+`/etc/condor/config.d/50-k8s-gahp.conf`, with every setting commented out.
+Nothing changes until `KUBERNETES_GAHP` is set.
+
+From source: `make build-release PKG_ARCH=amd64` builds a static binary in
+`dist/`, and `make runner-image` the runner image, which you push where the
+cluster can pull it.
 
 ## Configure HTCondor
 
 ```
-# /etc/condor/config.d/50-k8s.conf
+# /etc/condor/config.d/50-k8s-gahp.conf
 KUBERNETES_GAHP = /usr/libexec/condor/k8s_gahp
-K8S_GAHP_RUNNER_IMAGE = registry.example.org/k8s-gahp-runner:<version>
-K8S_GAHP_DEFAULT_IMAGE = almalinux:9          # for jobs that name no image
 ```
+
+Setting `KUBERNETES_GAHP` sends every `grid_resource = batch kubernetes` job
+to k8s_gahp instead of the blahp's `kubernetes_*.sh` scripts.
+
+**Images.** Each job runs in the image it names: `+remote_k8s_image`, or
+`container_image` with `+remote_ContainerImage`. Two other images are
+involved, neither of them the job's:
+
+- the **runner image** (`K8S_GAHP_RUNNER_IMAGE`) supplies a static helper
+  that an init container copies into the job's pod, and the pod's stager
+  container. A release build defaults to
+  `ghcr.io/bbockelm/k8s-gahp-runner:<its version>`; set it to use a
+  mirror, and always for a build from source.
+- `K8S_GAHP_DEFAULT_IMAGE`, optional, runs jobs that name no image. Without
+  it such jobs are held with a message saying how to name one.
 
 `condor_reconfig` is enough; running GAHPs pick up changes when the
 gridmanager restarts them.
@@ -63,7 +86,7 @@ name.
 | `K8S_GAHP_IN_CLUSTER` | false | use the pod's service account |
 | `K8S_GAHP_NAMESPACE` | the context's, else `default` | namespace for jobs that name none |
 | `K8S_GAHP_ALLOWED_NAMESPACES` | any | namespaces jobs may choose |
-| `K8S_GAHP_RUNNER_IMAGE` | `ghcr.io/bbockelm/k8s-gahp-runner:<version>` | runner image |
+| `K8S_GAHP_RUNNER_IMAGE` | release builds: `ghcr.io/bbockelm/k8s-gahp-runner:<version tag>` | runner image (not the job's image) |
 | `K8S_GAHP_DEFAULT_IMAGE` | | image for jobs that name none |
 | `K8S_GAHP_POD_TEMPLATE` | | YAML pod every job's pod starts from |
 | `K8S_GAHP_ALLOW_POD_PATCH` | false | allow `+remote_K8sPodPatch` |

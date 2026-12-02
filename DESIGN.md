@@ -118,7 +118,7 @@ skip.
 | OOM, runtime limit, missing outputs, bad images, evictions as holds | Done |
 | Restart safety, idempotent submit | Done |
 | Pod template, per-job patch (opt-in), GPU, CPU/disk limits | Done |
-| Published runner image (`ghcr.io/bbockelm/k8s-gahp-runner`) | Not done: needs the GitHub repo and a release workflow |
+| Release packaging: RPM/DEB (nfpm) and binaries for linux amd64/arm64; multi-arch runner image at `ghcr.io/bbockelm/k8s-gahp-runner:<tag>`, the release binary's default | Workflows written and built locally; nothing released yet (no tag) |
 | Per-job cluster (`K8sKubeconfig`, `K8sContext`) carried in the job id; a GAHP with no cluster of its own | Done, tested on k3s (a second GAHP finishing the job from its id) |
 | Repeated submit returns the live pod (golang-gahp `SubmitKey`, `blahtest.SubmitIsIdempotent`) | Done, tested |
 | Credentials in the credd (a kubeconfig or token per user) | Not done; the user's kubeconfig, a site one, or one per job |
