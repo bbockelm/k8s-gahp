@@ -26,6 +26,7 @@ import (
 	"os/signal"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -44,8 +45,25 @@ import (
 	"github.com/bbockelm/k8s-gahp/internal/podspec"
 )
 
-// version is set at build time with -ldflags "-X main.version=...".
+// version is set at build time with -ldflags "-X main.version=...": the
+// git tag (v1.2.3) for a release, git describe output otherwise.
 var version = "dev"
+
+// RunnerRepo is where release workflows push the runner image, tagged with
+// the git tag (.github/workflows/release-container.yml).
+const RunnerRepo = "ghcr.io/bbockelm/k8s-gahp-runner"
+
+var releaseVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// defaultRunnerImage is the runner image a release build uses when
+// K8S_GAHP_RUNNER_IMAGE is unset: the image published for the same tag.
+// Other builds have no published image and must be configured.
+func defaultRunnerImage(version string) string {
+	if releaseVersion.MatchString(version) {
+		return RunnerRepo + ":" + version
+	}
+	return ""
+}
 
 type settings struct {
 	flags  map[string]*string
@@ -200,8 +218,8 @@ func run() error {
 		StageTimeout:   int64(s.integer("K8S_GAHP_STAGE_TIMEOUT", 6*3600)),
 		CollectTimeout: int64(s.integer("K8S_GAHP_COLLECT_TIMEOUT", 24*3600)),
 	}
-	if podCfg.RunnerImage == "" && version != "dev" {
-		podCfg.RunnerImage = "ghcr.io/bbockelm/k8s-gahp-runner:" + version
+	if podCfg.RunnerImage == "" {
+		podCfg.RunnerImage = defaultRunnerImage(version)
 	}
 	if p := s.get("K8S_GAHP_POD_TEMPLATE"); p != "" {
 		data, err := os.ReadFile(expandHome(p))
