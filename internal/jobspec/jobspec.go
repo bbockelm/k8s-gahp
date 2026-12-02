@@ -88,6 +88,10 @@ type Spec struct {
 	// repeated submit of the same job.
 	JobDirectory string
 
+	// Kubeconfig and Context choose the job's cluster (K8sKubeconfig,
+	// K8sContext), overriding the GAHP's: one GAHP may serve several.
+	Kubeconfig, Context string
+
 	ceReq map[string]classad.Value
 	ad    *classad.ClassAd
 }
@@ -312,6 +316,11 @@ func Parse(ad *classad.ClassAd) (*Spec, error) {
 	s.Queue = s.str("Queue")
 	s.PodPatch = s.str("K8sPodPatch")
 	s.JobDirectory = s.str("JobDirectory")
+	s.Kubeconfig = s.str("K8sKubeconfig")
+	s.Context = s.str("K8sContext")
+	if s.Kubeconfig != "" && !path.IsAbs(s.Kubeconfig) {
+		return nil, fmt.Errorf("K8sKubeconfig must be an absolute path, got %q", s.Kubeconfig)
+	}
 	return s, nil
 }
 

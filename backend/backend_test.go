@@ -19,6 +19,8 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/bbockelm/golang-gahp/blahtest"
+
 	"github.com/bbockelm/k8s-gahp/internal/jobspec"
 	"github.com/bbockelm/k8s-gahp/internal/podspec"
 	"github.com/bbockelm/k8s-gahp/internal/proto"
@@ -273,5 +275,35 @@ func TestInitErrorHoldsSubmits(t *testing.T) {
 	}
 	if err := b.Ping(context.Background(), "kubernetes"); err != nil {
 		t.Fatalf("ping failed on a configuration error: %v", err)
+	}
+}
+
+func TestJobIDWithCluster(t *testing.T) {
+	for _, ref := range []ClusterRef{{}, {Kubeconfig: "/etc/fe a/kube&config"}, {Context: "entry-1"}, {Kubeconfig: "/k", Context: "c"}} {
+		c := &cluster{ref: ref, key: ref.encode()}
+		id := jobIDOn(c, "ns", "condor-x")
+		ns, name, got, err := parseJobID(id)
+		if err != nil || ns != "ns" || name != "condor-x" || got != ref {
+			t.Errorf("%+v -> %q -> %s %s %+v %v", ref, id, ns, name, got, err)
+		}
+	}
+	for _, bad := range []string{"kubernetes/ns/p?kubeconfig=relative", "kubernetes/p?context=c", "kubernetes/ns/p?%zz"} {
+		if _, _, _, err := parseJobID(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestSubmitIsIdempotentContract(t *testing.T) {
+	b, _ := fakeBackend(t, true)
+	ad, _ := classad.Parse(`[Cmd = "/bin/true"; StageCmd = false; Iwd = "/tmp"; JobDirectory = "home_bl_pool_schedd_3.0_17"]`)
+	blahtest.SubmitIsIdempotent(t, b, ad)
+}
+
+func TestJobNamingAClusterWithoutConnect(t *testing.T) {
+	b, _ := fakeBackend(t, true)
+	ad, _ := classad.Parse(`[Cmd = "/bin/true"; StageCmd = false; Iwd = "/tmp"; K8sContext = "other"]`)
+	if _, err := b.Submit(context.Background(), ad); err == nil || !strings.Contains(err.Error(), "does not let jobs choose a cluster") {
+		t.Fatalf("got %v", err)
 	}
 }

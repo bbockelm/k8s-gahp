@@ -109,6 +109,8 @@ var knobs = []struct{ name, help string }{
 	{"K8S_GAHP_COLLECT_TIMEOUT", "seconds a finished pod waits for its outputs to be taken (default 86400)"},
 	{"K8S_GAHP_STATE_DIR", "local record of delivered jobs (default ~/.k8s_gahp)"},
 	{"K8S_GAHP_CLEANUP", "delete pods once their outputs are delivered (default true)"},
+	{"K8S_GAHP_QPS", "requests per second to each API server (default 20)"},
+	{"K8S_GAHP_BURST", "request burst to each API server (default 40)"},
 	{"K8S_GAHP_MAX_TRANSFERS", "concurrent stage-ins and stage-outs (default 8)"},
 	{"K8S_GAHP_LOG", "log file (default: stderr, which the gridmanager logs)"},
 	{"K8S_GAHP_DEBUG", "log at debug level"},
@@ -163,10 +165,26 @@ func run() error {
 	// Configuration errors do not stop the GAHP: every submit fails with
 	// the error, so jobs are held with it instead of idling silently.
 	var initErr error
-	cs, rc, ns, err := kubeClient(s)
+	cs, rc, ns, err := kubeClient(s, s.get("K8S_GAHP_KUBECONFIG"), s.get("K8S_GAHP_CONTEXT"), s.boolean("K8S_GAHP_IN_CLUSTER", false))
 	if err != nil {
 		initErr = err
-		log.Error("Kubernetes client", "err", err)
+		log.Warn("no Kubernetes cluster of the GAHP's own; only jobs naming one (K8sKubeconfig, K8sContext) can run", "err", err)
+	}
+	connect := func(ref backend.ClusterRef) (*backend.Connection, error) {
+		path := ref.Kubeconfig
+		if path == "" {
+			path = s.get("K8S_GAHP_KUBECONFIG")
+		}
+		jcs, jrc, jns, err := kubeClient(s, path, ref.Context, false)
+		if err != nil {
+			return nil, err
+		}
+		return &backend.Connection{Client: jcs, Exec: &backend.RESTExecer{Client: jcs, Config: jrc}, Namespace: jns}, nil
+	}
+	if s.condor != nil {
+		for _, w := range blah.IdentityWarnings(s.condor.Get) {
+			log.Warn(w)
+		}
 	}
 	if v := s.get("K8S_GAHP_NAMESPACE"); v != "" {
 		ns = v
@@ -206,6 +224,7 @@ func run() error {
 		Pod:               podCfg,
 		DefaultNamespace:  ns,
 		AllowedNamespaces: s.list("K8S_GAHP_ALLOWED_NAMESPACES"),
+		Connect:           connect,
 		StateDir:          expandHome(stateDir),
 		Cleanup:           s.boolean("K8S_GAHP_CLEANUP", true),
 		MaxTransfers:      s.integer("K8S_GAHP_MAX_TRANSFERS", 8),
@@ -224,11 +243,12 @@ func run() error {
 	return err
 }
 
-// kubeClient loads the client configuration and the default namespace.
-func kubeClient(s *settings) (kubernetes.Interface, *rest.Config, string, error) {
+// kubeClient loads a client configuration (a kubeconfig and context, or
+// the pod's service account) and its default namespace.
+func kubeClient(s *settings, kubeconfig, kubeContext string, inCluster bool) (kubernetes.Interface, *rest.Config, string, error) {
 	var rc *rest.Config
 	ns := "default"
-	if s.boolean("K8S_GAHP_IN_CLUSTER", false) {
+	if inCluster {
 		var err error
 		if rc, err = rest.InClusterConfig(); err != nil {
 			return nil, nil, ns, fmt.Errorf("in-cluster configuration: %w", err)
@@ -238,10 +258,10 @@ func kubeClient(s *settings) (kubernetes.Interface, *rest.Config, string, error)
 		}
 	} else {
 		rules := clientcmd.NewDefaultClientConfigLoadingRules()
-		if p := s.get("K8S_GAHP_KUBECONFIG"); p != "" {
-			rules.ExplicitPath = expandHome(p)
+		if kubeconfig != "" {
+			rules.ExplicitPath = expandHome(kubeconfig)
 		}
-		cc := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{CurrentContext: s.get("K8S_GAHP_CONTEXT")})
+		cc := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(rules, &clientcmd.ConfigOverrides{CurrentContext: kubeContext})
 		var err error
 		if rc, err = cc.ClientConfig(); err != nil {
 			return nil, nil, ns, fmt.Errorf("no usable kubeconfig (%s): %w", strings.Join(rules.GetLoadingPrecedence(), ", "), err)
@@ -251,6 +271,8 @@ func kubeClient(s *settings) (kubernetes.Interface, *rest.Config, string, error)
 		}
 	}
 	rc.UserAgent = "k8s_gahp/" + version
+	rc.QPS = float32(s.integer("K8S_GAHP_QPS", 20))
+	rc.Burst = s.integer("K8S_GAHP_BURST", 40)
 	cs, err := kubernetes.NewForConfig(rc)
 	if err != nil {
 		return nil, nil, ns, err

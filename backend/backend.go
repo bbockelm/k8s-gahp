@@ -5,20 +5,26 @@
 // through the exec API into the pod's stager container: once the stager
 // runs it streams the inputs in, and once the job container has ended it
 // streams the outputs out into Iwd, records the result on the pod and in
-// the state directory, lets the stager exit, and deletes the pod. BLAH_JOB_STATUS only reads: JobStatus 4 means the outputs are in
-// place.
+// the state directory, lets the stager exit, and deletes the pod.
+// BLAH_JOB_STATUS only reads: JobStatus 4 means the outputs are in place.
 //
-// Everything needed to finish a job is on its pod, so a restarted GAHP
-// finishes jobs an earlier one started.
+// Everything needed to finish a job is on its pod, and the job id names the
+// pod and, when the job chose one, its cluster (kubeconfig and context), so
+// a restarted GAHP finishes jobs an earlier one started. One GAHP serves
+// every job of a user on a schedd, which in a GlideinWMS factory spans
+// several clusters.
 package backend
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,14 +55,45 @@ import (
 // IDPrefix starts every job id, as with the blahp's kubernetes scripts.
 const IDPrefix = "kubernetes/"
 
+// ClusterRef names a cluster: a kubeconfig file and a context in it. The
+// zero value is the GAHP's own cluster.
+type ClusterRef struct {
+	Kubeconfig string
+	Context    string
+}
+
+func (r ClusterRef) isDefault() bool { return r == ClusterRef{} }
+
+func (r ClusterRef) encode() string {
+	v := url.Values{}
+	if r.Kubeconfig != "" {
+		v.Set("kubeconfig", r.Kubeconfig)
+	}
+	if r.Context != "" {
+		v.Set("context", r.Context)
+	}
+	return v.Encode()
+}
+
+// Connection is a client for one cluster.
+type Connection struct {
+	Client kubernetes.Interface
+	Exec   Execer
+	// Namespace is the cluster's default namespace for jobs that name none.
+	Namespace string
+}
+
 // Config configures a Backend.
 type Config struct {
 	Pod podspec.Config
-	// DefaultNamespace runs jobs that name none.
+	// DefaultNamespace runs jobs that name none on the GAHP's own cluster.
 	DefaultNamespace string
 	// AllowedNamespaces, when not empty, are the only namespaces jobs may
 	// choose.
 	AllowedNamespaces []string
+	// Connect returns a client for a cluster a job names (K8sKubeconfig,
+	// K8sContext); nil refuses such jobs.
+	Connect func(ClusterRef) (*Connection, error)
 	// StateDir records delivered jobs, so a status query after the pod is
 	// deleted still answers. Without it pods are kept.
 	StateDir string
@@ -71,16 +108,25 @@ type Config struct {
 	Logger *slog.Logger
 }
 
+// cluster is one API server and identity, with its watches.
+type cluster struct {
+	ref        ClusterRef
+	key        string // ref.encode(); "" for the GAHP's own
+	cs         kubernetes.Interface
+	exec       Execer
+	defaultNS  string
+	namespaces map[string]*nsWatch
+	execOK     map[string]error
+}
+
 // Backend implements blah.Backend.
 type Backend struct {
-	cfg  Config
-	cs   kubernetes.Interface
-	exec Execer
-	log  *slog.Logger
-	// initErr is a configuration error found at startup (an unreadable
-	// kubeconfig): submits fail with it, so jobs are held with the reason
-	// rather than sitting idle.
-	initErr error
+	cfg Config
+	log *slog.Logger
+	// def is the GAHP's own cluster; nil when its configuration failed
+	// (defErr), in which case only jobs naming a cluster can run.
+	def    *cluster
+	defErr error
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -88,10 +134,9 @@ type Backend struct {
 	slots  chan struct{}
 	wg     sync.WaitGroup
 
-	mu         sync.Mutex
-	namespaces map[string]*nsWatch
-	failures   map[string]error
-	execOK     map[string]error
+	mu       sync.Mutex
+	clusters map[string]*cluster
+	failures map[string]error
 	// cancelled are jobs this GAHP deleted; their status is Removed
 	// whatever a lagging cache still shows.
 	cancelled map[string]bool
@@ -103,7 +148,8 @@ type nsWatch struct {
 	synced  cache.InformerSynced
 }
 
-// New starts a backend. initErr, when set, is reported by every submit.
+// New starts a backend on the GAHP's own cluster cs. initErr, when set,
+// is why there is none: jobs that do not name a cluster fail with it.
 func New(cs kubernetes.Interface, ex Execer, cfg Config, initErr error) *Backend {
 	if cfg.MaxTransfers <= 0 {
 		cfg.MaxTransfers = 8
@@ -123,29 +169,28 @@ func New(cs kubernetes.Interface, ex Execer, cfg Config, initErr error) *Backend
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Backend{
-		cfg:        cfg,
-		cs:         cs,
-		exec:       ex,
-		log:        log,
-		initErr:    initErr,
-		ctx:        ctx,
-		cancel:     cancel,
-		queue:      workqueue.NewTypedRateLimitingQueue(workqueue.NewTypedItemExponentialFailureRateLimiter[string](time.Second, 2*time.Minute)),
-		slots:      make(chan struct{}, cfg.MaxTransfers),
-		namespaces: map[string]*nsWatch{},
-		failures:   map[string]error{},
-		execOK:     map[string]error{},
-		cancelled:  map[string]bool{},
+		cfg:       cfg,
+		log:       log,
+		defErr:    initErr,
+		ctx:       ctx,
+		cancel:    cancel,
+		queue:     workqueue.NewTypedRateLimitingQueue(workqueue.NewTypedItemExponentialFailureRateLimiter[string](time.Second, 2*time.Minute)),
+		slots:     make(chan struct{}, cfg.MaxTransfers),
+		clusters:  map[string]*cluster{},
+		failures:  map[string]error{},
+		cancelled: map[string]bool{},
 	}
-	if initErr == nil {
-		for range cfg.MaxTransfers * 2 {
-			b.wg.Add(1)
-			go func() {
-				defer b.wg.Done()
-				for b.processNext() {
-				}
-			}()
-		}
+	if initErr == nil && cs != nil {
+		b.def = &cluster{cs: cs, exec: ex, defaultNS: cfg.DefaultNamespace, namespaces: map[string]*nsWatch{}, execOK: map[string]error{}}
+		b.clusters[""] = b.def
+	}
+	for range cfg.MaxTransfers * 2 {
+		b.wg.Add(1)
+		go func() {
+			defer b.wg.Done()
+			for b.processNext() {
+			}
+		}()
 	}
 	return b
 }
@@ -157,42 +202,113 @@ func (b *Backend) Close() {
 	b.wg.Wait()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for _, w := range b.namespaces {
-		w.factory.Shutdown()
+	for _, c := range b.clusters {
+		for _, w := range c.namespaces {
+			w.factory.Shutdown()
+		}
 	}
 }
 
-// ---- ids ----
+// clusterFor returns the cluster ref names, connecting on first use.
+func (b *Backend) clusterFor(ref ClusterRef) (*cluster, error) {
+	if ref.isDefault() {
+		if b.def == nil {
+			return nil, b.defErr
+		}
+		return b.def, nil
+	}
+	if ref.Kubeconfig != "" && !filepath.IsAbs(ref.Kubeconfig) {
+		return nil, fmt.Errorf("K8sKubeconfig must be an absolute path, got %q", ref.Kubeconfig)
+	}
+	k := ref.encode()
+	b.mu.Lock()
+	c := b.clusters[k]
+	b.mu.Unlock()
+	if c != nil {
+		return c, nil
+	}
+	if b.cfg.Connect == nil {
+		return nil, errors.New("this access point does not let jobs choose a cluster (K8sKubeconfig, K8sContext)")
+	}
+	conn, err := b.cfg.Connect(ref)
+	if err != nil {
+		return nil, fmt.Errorf("connecting to the job's cluster (%s): %w", k, err)
+	}
+	ns := conn.Namespace
+	if ns == "" {
+		ns = "default"
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if c := b.clusters[k]; c != nil {
+		return c, nil
+	}
+	c = &cluster{ref: ref, key: k, cs: conn.Client, exec: conn.Exec, defaultNS: ns, namespaces: map[string]*nsWatch{}, execOK: map[string]error{}}
+	b.clusters[k] = c
+	return c, nil
+}
 
-// JobID formats a job id.
+// ---- ids and keys ----
+
+// JobID formats a job id on the GAHP's own cluster.
 func JobID(ns, name string) string { return IDPrefix + ns + "/" + name }
+
+func jobIDOn(c *cluster, ns, name string) string {
+	if c.key == "" {
+		return JobID(ns, name)
+	}
+	return JobID(ns, name) + "?" + c.key
+}
 
 // ParseJobID splits a job id. A legacy id (kubernetes/<pod>, from the
 // blahp's scripts) has an empty namespace.
 func ParseJobID(id string) (ns, name string, err error) {
+	ns, name, _, err = parseJobID(id)
+	return ns, name, err
+}
+
+func parseJobID(id string) (ns, name string, ref ClusterRef, err error) {
+	bad := blah.Errorf(2, "Malformed job id %s", id)
 	rest, ok := strings.CutPrefix(id, IDPrefix)
 	if !ok || rest == "" {
-		return "", "", blah.Errorf(2, "Malformed job id %s", id)
+		return "", "", ref, bad
+	}
+	rest, query, _ := strings.Cut(rest, "?")
+	if query != "" {
+		v, err := url.ParseQuery(query)
+		if err != nil {
+			return "", "", ref, bad
+		}
+		ref = ClusterRef{Kubeconfig: v.Get("kubeconfig"), Context: v.Get("context")}
+		if ref.Kubeconfig != "" && !filepath.IsAbs(ref.Kubeconfig) {
+			return "", "", ref, bad
+		}
 	}
 	if ns, name, ok = strings.Cut(rest, "/"); !ok {
-		return "", rest, nil
+		if !ref.isDefault() || rest == "" {
+			return "", "", ref, bad
+		}
+		return "", rest, ref, nil
 	}
 	if ns == "" || name == "" || strings.Contains(name, "/") {
-		return "", "", blah.Errorf(2, "Malformed job id %s", id)
+		return "", "", ref, bad
 	}
-	return ns, name, nil
+	return ns, name, ref, nil
 }
 
 func key(ns, name string) string { return ns + "/" + name }
+
+// qkey is a pod's work-queue key: cluster, then namespace/name.
+func qkey(c *cluster, ns, name string) string { return c.key + "|" + key(ns, name) }
 
 // ---- blah.Backend ----
 
 func (b *Backend) userLabel() string { return podspec.LabelValue(b.cfg.Pod.User) }
 
-func (b *Backend) namespaceFor(spec *jobspec.Spec) (string, error) {
+func (b *Backend) namespaceFor(c *cluster, spec *jobspec.Spec) (string, error) {
 	ns := spec.Namespace
 	if ns == "" {
-		ns = b.cfg.DefaultNamespace
+		ns = c.defaultNS
 	}
 	if len(b.cfg.AllowedNamespaces) > 0 && !slices.Contains(b.cfg.AllowedNamespaces, ns) {
 		return "", fmt.Errorf("namespace %s is not allowed on this access point (K8S_GAHP_ALLOWED_NAMESPACES: %s)", ns, strings.Join(b.cfg.AllowedNamespaces, ", "))
@@ -202,14 +318,15 @@ func (b *Backend) namespaceFor(spec *jobspec.Spec) (string, error) {
 
 // Submit creates the job's pod.
 func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, error) {
-	if b.initErr != nil {
-		return "", b.initErr
-	}
 	spec, err := jobspec.Parse(ad)
 	if err != nil {
 		return "", err
 	}
-	ns, err := b.namespaceFor(spec)
+	c, err := b.clusterFor(ClusterRef{Kubeconfig: spec.Kubeconfig, Context: spec.Context})
+	if err != nil {
+		return "", err
+	}
+	ns, err := b.namespaceFor(c, spec)
 	if err != nil {
 		return "", err
 	}
@@ -218,29 +335,30 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 			return "", fmt.Errorf("input file %s: %w", in.Local, unwrapPath(err))
 		}
 	}
-	if err := b.canExec(ctx, ns); err != nil {
+	if err := b.canExec(ctx, c, ns); err != nil {
 		return "", err
 	}
-	b.watch(ns)
+	b.watch(c, ns)
 
 	// The gridmanager repeats a submit whose reply it lost (the GAHP
-	// restarted mid-command). A live pod for the same job directory is
-	// that earlier submit; after a hold and release the gridmanager has
-	// cancelled the old pod first, so a live one is never stale.
-	if spec.JobDirectory != "" {
+	// restarted mid-command). A live pod for the same key is that earlier
+	// submit; after a hold and release the gridmanager has cancelled the
+	// old pod first, so a live one is never stale. The label holds the
+	// key's hash; the annotation holds the key, compared in full.
+	if jobKey, keyHash, ok := blah.SubmitKey(ad); ok {
 		sel := labels.SelectorFromSet(labels.Set{
 			podspec.LabelManagedBy: podspec.ManagedBy,
 			podspec.LabelUser:      b.userLabel(),
-			podspec.LabelJobDir:    podspec.JobDirHash(spec.JobDirectory),
+			podspec.LabelJobDir:    keyHash,
 		})
-		pods, err := b.cs.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: sel.String()})
+		pods, err := c.cs.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{LabelSelector: sel.String()})
 		if err != nil {
 			return "", fmt.Errorf("listing pods in %s: %w", ns, err)
 		}
 		for _, p := range pods.Items {
-			if p.DeletionTimestamp == nil && p.Annotations[podspec.AnnotJobDir] == spec.JobDirectory {
+			if p.DeletionTimestamp == nil && p.Annotations[podspec.AnnotJobDir] == jobKey {
 				b.log.Info("submit repeated; returning the existing pod", "pod", key(ns, p.Name))
-				return JobID(ns, p.Name), nil
+				return jobIDOn(c, ns, p.Name), nil
 			}
 		}
 	}
@@ -248,13 +366,13 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 	if err != nil {
 		return "", err
 	}
-	created, err := b.cs.CoreV1().Pods(ns).Create(ctx, pod, metav1.CreateOptions{})
+	created, err := c.cs.CoreV1().Pods(ns).Create(ctx, pod, metav1.CreateOptions{})
 	if err != nil {
 		return "", fmt.Errorf("creating the pod in %s: %w", ns, err)
 	}
-	b.log.Info("pod created", "pod", key(ns, created.Name), "image", jobContainerImage(created))
-	b.queue.Add(key(ns, created.Name))
-	return JobID(ns, created.Name), nil
+	b.log.Info("pod created", "pod", key(ns, created.Name), "cluster", c.key, "image", jobContainerImage(created))
+	b.queue.Add(qkey(c, ns, created.Name))
+	return jobIDOn(c, ns, created.Name), nil
 }
 
 func unwrapPath(err error) error {
@@ -274,12 +392,13 @@ func jobContainerImage(p *corev1.Pod) string {
 	return ""
 }
 
-// canExec checks, once per namespace, that this identity may create pods
-// and exec into them: without exec the job would start and never get its
-// inputs, so refuse at submit with a reason the user can act on.
-func (b *Backend) canExec(ctx context.Context, ns string) error {
+// canExec checks, once per cluster and namespace, that this identity may
+// create pods and exec into them: without exec the job would start and
+// never get its inputs, so refuse at submit with a reason the user can act
+// on.
+func (b *Backend) canExec(ctx context.Context, c *cluster, ns string) error {
 	b.mu.Lock()
-	err, ok := b.execOK[ns]
+	err, ok := c.execOK[ns]
 	b.mu.Unlock()
 	if ok {
 		return err
@@ -292,7 +411,7 @@ func (b *Backend) canExec(ctx context.Context, ns string) error {
 		{Namespace: ns, Verb: "watch", Resource: "pods"},
 		{Namespace: ns, Verb: "create", Resource: "pods", Subresource: "exec"},
 	} {
-		r, err := b.cs.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authzv1.SelfSubjectAccessReview{
+		r, err := c.cs.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authzv1.SelfSubjectAccessReview{
 			Spec: authzv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &ra},
 		}, metav1.CreateOptions{})
 		if err != nil {
@@ -310,37 +429,43 @@ func (b *Backend) canExec(ctx context.Context, ns string) error {
 		err = fmt.Errorf("the Kubernetes identity this access point uses may not %s in namespace %s", strings.Join(missing, ", "), ns)
 	}
 	b.mu.Lock()
-	b.execOK[ns] = err
+	c.execOK[ns] = err
 	b.mu.Unlock()
 	return err
 }
 
 // Status reports the job's status.
 func (b *Backend) Status(ctx context.Context, id string) (*classad.ClassAd, error) {
-	ns, name, err := ParseJobID(id)
+	ns, name, ref, err := parseJobID(id)
 	if err != nil {
+		return nil, err
+	}
+	c, err := b.clusterFor(ref)
+	if err != nil {
+		// No client for the cluster: a delivered job still has its record.
+		if ad := b.loadState(ref, ns, name); ad != nil {
+			return ad, nil
+		}
 		return nil, err
 	}
 	legacy := ns == ""
 	if legacy {
-		ns = b.cfg.DefaultNamespace
+		ns = c.defaultNS
 	}
-	if ad := b.loadState(ns, name); ad != nil {
+	if ad := b.loadState(ref, ns, name); ad != nil {
 		return ad, nil
 	}
+	k := qkey(c, ns, name)
 	b.mu.Lock()
-	cancelled := b.cancelled[key(ns, name)]
+	cancelled := b.cancelled[k]
 	b.mu.Unlock()
 	if cancelled {
 		return stateAd(id, blah.StatusRemoved), nil
 	}
-	if b.initErr != nil {
-		return nil, b.initErr
-	}
 	if !legacy {
-		b.watch(ns)
+		b.watch(c, ns)
 	}
-	pod, err := b.getPod(ctx, ns, name)
+	pod, err := b.getPod(ctx, c, ns, name)
 	if apierrors.IsNotFound(err) {
 		if legacy {
 			return heldAd(id, "Pod "+name+" no longer exists, and was not submitted by this GAHP"), nil
@@ -356,7 +481,6 @@ func (b *Backend) Status(ctx context.Context, id string) (*classad.ClassAd, erro
 	if pod.Labels[podspec.LabelUser] != b.userLabel() {
 		return nil, blah.Errorf(1, "Job %s belongs to another user", id)
 	}
-	k := key(ns, name)
 	b.queue.Add(k) // resume driving it after a GAHP restart
 	b.mu.Lock()
 	terr := b.failures[k]
@@ -366,37 +490,39 @@ func (b *Backend) Status(ctx context.Context, id string) (*classad.ClassAd, erro
 
 // Cancel deletes the job's pod.
 func (b *Backend) Cancel(ctx context.Context, id string) error {
-	ns, name, err := ParseJobID(id)
+	ns, name, ref, err := parseJobID(id)
+	if err != nil {
+		return err
+	}
+	c, err := b.clusterFor(ref)
 	if err != nil {
 		return err
 	}
 	if ns == "" {
-		ns = b.cfg.DefaultNamespace
+		ns = c.defaultNS
 	}
-	if b.initErr != nil {
-		return b.initErr
-	}
-	err = b.cs.CoreV1().Pods(ns).Delete(ctx, name, metav1.DeleteOptions{})
+	err = c.cs.CoreV1().Pods(ns).Delete(ctx, name, metav1.DeleteOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	b.removeState(ns, name)
+	b.removeState(ref, ns, name)
+	k := qkey(c, ns, name)
 	b.mu.Lock()
-	delete(b.failures, key(ns, name))
-	b.cancelled[key(ns, name)] = true
+	delete(b.failures, k)
+	b.cancelled[k] = true
 	b.mu.Unlock()
-	b.log.Info("pod deleted", "pod", key(ns, name))
+	b.log.Info("pod deleted", "pod", key(ns, name), "cluster", c.key)
 	return nil
 }
 
-// Ping checks that the API server answers. Configuration and permission
-// problems pass here and fail the submit instead, so the job is held with
-// the reason; a failed ping would leave jobs idle with none.
+// Ping checks that the GAHP's own API server answers. Configuration and
+// permission problems pass here and fail the submit instead, so the job is
+// held with the reason; a failed ping would leave jobs idle with none.
 func (b *Backend) Ping(ctx context.Context, lrms string) error {
-	if b.initErr != nil {
+	if b.def == nil {
 		return nil
 	}
-	_, err := b.cs.Discovery().ServerVersion()
+	_, err := b.def.cs.Discovery().ServerVersion()
 	if err != nil && !apierrors.IsUnauthorized(err) && !apierrors.IsForbidden(err) {
 		return fmt.Errorf("the Kubernetes API server is unreachable: %w", err)
 	}
@@ -405,36 +531,35 @@ func (b *Backend) Ping(ctx context.Context, lrms string) error {
 
 // ---- pods and watches ----
 
-// watch starts (once) an informer on this user's pods in ns.
-func (b *Backend) watch(ns string) {
+// watch starts (once) an informer on this user's pods in ns on c.
+func (b *Backend) watch(c *cluster, ns string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if _, ok := b.namespaces[ns]; ok || b.ctx.Err() != nil {
+	if _, ok := c.namespaces[ns]; ok || b.ctx.Err() != nil {
 		return
 	}
 	sel := labels.SelectorFromSet(labels.Set{podspec.LabelManagedBy: podspec.ManagedBy, podspec.LabelUser: b.userLabel()}).String()
-	f := informers.NewSharedInformerFactoryWithOptions(b.cs, b.cfg.Resync,
+	f := informers.NewSharedInformerFactoryWithOptions(c.cs, b.cfg.Resync,
 		informers.WithNamespace(ns),
 		informers.WithTweakListOptions(func(o *metav1.ListOptions) { o.LabelSelector = sel }))
 	inf := f.Core().V1().Pods()
 	enqueue := func(obj any) {
 		if k, err := cache.MetaNamespaceKeyFunc(obj); err == nil {
-			b.queue.Add(k)
+			b.queue.Add(c.key + "|" + k)
 		}
 	}
 	_, _ = inf.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc:    enqueue,
 		UpdateFunc: func(_, obj any) { enqueue(obj) },
 	})
-	w := &nsWatch{factory: f, lister: inf.Lister(), synced: inf.Informer().HasSynced}
-	b.namespaces[ns] = w
+	c.namespaces[ns] = &nsWatch{factory: f, lister: inf.Lister(), synced: inf.Informer().HasSynced}
 	f.Start(b.ctx.Done())
 }
 
 // getPod reads from the namespace's cache once synced, else the API.
-func (b *Backend) getPod(ctx context.Context, ns, name string) (*corev1.Pod, error) {
+func (b *Backend) getPod(ctx context.Context, c *cluster, ns, name string) (*corev1.Pod, error) {
 	b.mu.Lock()
-	w := b.namespaces[ns]
+	w := c.namespaces[ns]
 	b.mu.Unlock()
 	if w != nil && w.synced() {
 		p, err := w.lister.Pods(ns).Get(name)
@@ -444,7 +569,7 @@ func (b *Backend) getPod(ctx context.Context, ns, name string) (*corev1.Pod, err
 		// Not in the cache: a pod from another user, or a legacy one
 		// outside the label selector. Ask the API.
 	}
-	return b.cs.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
+	return c.cs.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
 }
 
 // ---- the controller ----
@@ -475,8 +600,15 @@ func (b *Backend) processNext() bool {
 }
 
 func (b *Backend) sync(k string) error {
-	ns, name, _ := strings.Cut(k, "/")
-	pod, err := b.getPod(b.ctx, ns, name)
+	ck, rest, _ := strings.Cut(k, "|")
+	ns, name, _ := strings.Cut(rest, "/")
+	b.mu.Lock()
+	c := b.clusters[ck]
+	b.mu.Unlock()
+	if c == nil {
+		return nil
+	}
+	pod, err := b.getPod(b.ctx, c, ns, name)
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -487,7 +619,7 @@ func (b *Backend) sync(k string) error {
 		return nil
 	}
 	if pod.Annotations[podspec.AnnotResult] != "" {
-		return b.finish(pod)
+		return b.finish(c, pod)
 	}
 	if pod.Status.Phase != corev1.PodRunning {
 		return nil
@@ -498,10 +630,10 @@ func (b *Backend) sync(k string) error {
 	}
 	job := containerStatus(pod.Status.ContainerStatuses, proto.JobContainer)
 	if job != nil && job.State.Terminated != nil {
-		return b.collect(pod, job.State.Terminated)
+		return b.collect(c, pod, job.State.Terminated)
 	}
 	if pod.Annotations[podspec.AnnotStaged] != "true" {
-		return b.stageIn(pod)
+		return b.stageIn(c, pod)
 	}
 	return nil
 }
@@ -517,7 +649,7 @@ func (b *Backend) acquire() error {
 
 func (b *Backend) release() { <-b.slots }
 
-func (b *Backend) stageIn(pod *corev1.Pod) error {
+func (b *Backend) stageIn(c *cluster, pod *corev1.Pod) error {
 	tr := transferOf(pod)
 	if err := b.acquire(); err != nil {
 		return err
@@ -527,32 +659,29 @@ func (b *Backend) stageIn(pod *corev1.Pod) error {
 	pr, pw := io.Pipe()
 	go func() { pw.CloseWithError(writeInputs(pw, tr.Inputs)) }()
 	var out strings.Builder
-	err := b.exec.Exec(b.ctx, pod.Namespace, pod.Name, proto.StagerContainer, []string{proto.StagerRunner, "untar"}, pr, &out)
+	err := c.exec.Exec(b.ctx, pod.Namespace, pod.Name, proto.StagerContainer, []string{proto.StagerRunner, "untar"}, pr, &out)
 	pr.CloseWithError(errors.New("exec ended"))
 	if err != nil {
 		return fmt.Errorf("staging inputs into %s: %w", key(pod.Namespace, pod.Name), err)
 	}
-	if err := b.annotate(pod, podspec.AnnotStaged, "true"); err != nil {
+	if err := b.annotate(c, pod, podspec.AnnotStaged, "true"); err != nil {
 		return err
 	}
 	b.log.Info("inputs staged", "pod", key(pod.Namespace, pod.Name), "files", len(tr.Inputs), "seconds", time.Since(start).Seconds())
 	return nil
 }
 
-func (b *Backend) collect(pod *corev1.Pod, term *corev1.ContainerStateTerminated) error {
+func (b *Backend) collect(c *cluster, pod *corev1.Pod, term *corev1.ContainerStateTerminated) error {
 	tr := transferOf(pod)
 	args := []string{proto.StagerRunner, "tar"}
 	if tr.AllOutputs {
+		// --all covers new top-level files; stdout and stderr are among them.
 		args = append(args, "--all")
-	}
-	args = append(args, "--")
-	for _, o := range tr.Outputs {
-		args = append(args, o.Remote)
-	}
-	if tr.AllOutputs {
-		// --all already covers new top-level files; stdout and stderr are
-		// among them, so the explicit list is not needed.
-		args = args[:3]
+	} else {
+		args = append(args, "--")
+		for _, o := range tr.Outputs {
+			args = append(args, o.Remote)
+		}
 	}
 	if err := b.acquire(); err != nil {
 		return err
@@ -571,7 +700,7 @@ func (b *Backend) collect(pod *corev1.Pod, term *corev1.ContainerStateTerminated
 		_, _ = io.Copy(io.Discard, pr) // let the exec finish on a read error
 		done <- rd{res, gotExit, err}
 	}()
-	err := b.exec.Exec(b.ctx, pod.Namespace, pod.Name, proto.StagerContainer, args, nil, pw)
+	err := c.exec.Exec(b.ctx, pod.Namespace, pod.Name, proto.StagerContainer, args, nil, pw)
 	pw.CloseWithError(err)
 	r := <-done
 	if err != nil {
@@ -585,45 +714,45 @@ func (b *Backend) collect(pod *corev1.Pod, term *corev1.ContainerStateTerminated
 	}
 	r.res.Node = pod.Spec.NodeName
 	b.log.Info("outputs delivered", "pod", key(pod.Namespace, pod.Name), "seconds", time.Since(start).Seconds(), "missing", len(r.res.Missing))
-	id := JobID(pod.Namespace, pod.Name)
-	b.saveState(pod.Namespace, pod.Name, resultAd(id, r.res, tr))
+	id := jobIDOn(c, pod.Namespace, pod.Name)
+	b.saveState(c.ref, pod.Namespace, pod.Name, resultAd(id, r.res, tr))
 	raw, err := jsonString(r.res)
 	if err != nil {
 		return err
 	}
-	if err := b.annotate(pod, podspec.AnnotResult, raw); err != nil {
+	if err := b.annotate(c, pod, podspec.AnnotResult, raw); err != nil {
 		return err
 	}
 	pod.Annotations[podspec.AnnotResult] = raw
-	return b.finish(pod)
+	return b.finish(c, pod)
 }
 
 // finish lets the stager exit and, with cleanup on and the result saved
 // locally, deletes the pod.
-func (b *Backend) finish(pod *corev1.Pod) error {
+func (b *Backend) finish(c *cluster, pod *corev1.Pod) error {
 	if pod.Status.Phase == corev1.PodRunning {
-		err := b.exec.Exec(b.ctx, pod.Namespace, pod.Name, proto.StagerContainer, []string{proto.StagerRunner, "finish"}, nil, io.Discard)
+		err := c.exec.Exec(b.ctx, pod.Namespace, pod.Name, proto.StagerContainer, []string{proto.StagerRunner, "finish"}, nil, io.Discard)
 		if err != nil && !apierrors.IsNotFound(err) {
 			b.log.Warn("could not release the stager; it will time out", "pod", key(pod.Namespace, pod.Name), "err", err)
 		}
 	}
-	if !b.cfg.Cleanup || b.loadState(pod.Namespace, pod.Name) == nil {
+	if !b.cfg.Cleanup || b.loadState(c.ref, pod.Namespace, pod.Name) == nil {
 		return nil
 	}
 	uid := pod.UID
-	err := b.cs.CoreV1().Pods(pod.Namespace).Delete(b.ctx, pod.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+	err := c.cs.CoreV1().Pods(pod.Namespace).Delete(b.ctx, pod.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
 	if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 		return err
 	}
 	return nil
 }
 
-func (b *Backend) annotate(pod *corev1.Pod, k, v string) error {
+func (b *Backend) annotate(c *cluster, pod *corev1.Pod, k, v string) error {
 	patch, err := jsonString(map[string]any{"metadata": map[string]any{"annotations": map[string]string{k: v}}})
 	if err != nil {
 		return err
 	}
-	_, err = b.cs.CoreV1().Pods(pod.Namespace).Patch(b.ctx, pod.Name, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{})
+	_, err = c.cs.CoreV1().Pods(pod.Namespace).Patch(b.ctx, pod.Name, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{})
 	if err != nil {
 		return fmt.Errorf("recording %s on %s: %w", strings.TrimPrefix(k, podspec.Prefix), key(pod.Namespace, pod.Name), err)
 	}
@@ -632,15 +761,20 @@ func (b *Backend) annotate(pod *corev1.Pod, k, v string) error {
 
 // ---- local state ----
 
-func (b *Backend) statePath(ns, name string) string {
+func (b *Backend) statePath(ref ClusterRef, ns, name string) string {
 	if b.cfg.StateDir == "" {
 		return ""
 	}
-	return filepath.Join(b.cfg.StateDir, ns+"_"+name+".ad")
+	base := ns + "_" + name
+	if !ref.isDefault() {
+		h := sha256.Sum256([]byte(ref.encode()))
+		base = hex.EncodeToString(h[:6]) + "_" + base
+	}
+	return filepath.Join(b.cfg.StateDir, base+".ad")
 }
 
-func (b *Backend) loadState(ns, name string) *classad.ClassAd {
-	p := b.statePath(ns, name)
+func (b *Backend) loadState(ref ClusterRef, ns, name string) *classad.ClassAd {
+	p := b.statePath(ref, ns, name)
 	if p == "" {
 		return nil
 	}
@@ -655,8 +789,8 @@ func (b *Backend) loadState(ns, name string) *classad.ClassAd {
 	return ad
 }
 
-func (b *Backend) saveState(ns, name string, ad *classad.ClassAd) {
-	p := b.statePath(ns, name)
+func (b *Backend) saveState(ref ClusterRef, ns, name string, ad *classad.ClassAd) {
+	p := b.statePath(ref, ns, name)
 	if p == "" {
 		return
 	}
@@ -666,8 +800,7 @@ func (b *Backend) saveState(ns, name string, ad *classad.ClassAd) {
 	}
 	tmp := p + ".tmp"
 	if err := os.WriteFile(tmp, []byte(ad.String()), 0o600); err == nil {
-		err = os.Rename(tmp, p)
-		if err != nil {
+		if err := os.Rename(tmp, p); err != nil {
 			b.log.Warn("saving state", "err", err)
 		}
 	} else {
@@ -675,8 +808,8 @@ func (b *Backend) saveState(ns, name string, ad *classad.ClassAd) {
 	}
 }
 
-func (b *Backend) removeState(ns, name string) {
-	if p := b.statePath(ns, name); p != "" {
+func (b *Backend) removeState(ref ClusterRef, ns, name string) {
+	if p := b.statePath(ref, ns, name); p != "" {
 		_ = os.Remove(p)
 	}
 }

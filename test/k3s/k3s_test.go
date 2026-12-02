@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +19,8 @@ import (
 	"github.com/PelicanPlatform/classad/classad"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/bbockelm/k8s-gahp/backend"
 	"github.com/bbockelm/k8s-gahp/internal/podspec"
@@ -318,4 +321,64 @@ spec:
 	if !strings.Contains(buf.String(), `"exitCode":0`) {
 		t.Fatalf("result annotation %s", buf.String())
 	}
+}
+
+// A GlideinWMS factory's GAHP: no cluster of its own; each job names its
+// kubeconfig and context. A second GAHP, with nothing recorded locally,
+// finishes the job from its id.
+func TestJobNamesItsCluster(t *testing.T) {
+	if cluster == nil {
+		t.Skip("no Docker")
+	}
+	connect := func(ref backend.ClusterRef) (*backend.Connection, error) {
+		cc := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
+			&clientcmd.ClientConfigLoadingRules{ExplicitPath: ref.Kubeconfig},
+			&clientcmd.ConfigOverrides{CurrentContext: ref.Context})
+		rc, err := cc.ClientConfig()
+		if err != nil {
+			return nil, err
+		}
+		cs, err := kubernetes.NewForConfig(rc)
+		if err != nil {
+			return nil, err
+		}
+		return &backend.Connection{Client: cs, Exec: &backend.RESTExecer{Client: cs, Config: rc}, Namespace: "default"}, nil
+	}
+	newGAHP := func() *backend.Backend {
+		b := backend.New(nil, nil, backend.Config{
+			Pod:      podspec.Config{RunnerImage: testk3s.RunnerImage, DefaultImage: testk3s.JobImage, User: "alice", StageTimeout: 120, CollectTimeout: 120},
+			Connect:  connect,
+			StateDir: t.TempDir(),
+			Cleanup:  true,
+			Resync:   5 * time.Second,
+		}, errors.New("no kubeconfig of the GAHP's own"))
+		t.Cleanup(b.Close)
+		return b
+	}
+	first := newGAHP()
+	iwd := t.TempDir()
+	if _, err := first.Submit(context.Background(), mustAd(t, `[Cmd = "/bin/true"; StageCmd = false; Iwd = "`+iwd+`"]`)); err == nil ||
+		!strings.Contains(err.Error(), "no kubeconfig of the GAHP's own") {
+		t.Fatalf("a job naming no cluster: %v", err)
+	}
+	id := submit(t, first, `[Cmd = "/bin/sh"; StageCmd = false; Arguments = "-c 'echo on the named cluster'"; Out = "o"; Iwd = "`+iwd+`";
+		K8sKubeconfig = "`+cluster.Kubeconfig+`"; K8sContext = "default"; JobDirectory = "home_bl_pool_named_1.0_1"]`)
+	if !strings.Contains(id, "?context=default&kubeconfig=") {
+		t.Fatalf("id %q does not name its cluster", id)
+	}
+	first.Close()
+	second := newGAHP()
+	wait(t, second, id, 4)
+	if got := read(t, filepath.Join(iwd, "o")); got != "on the named cluster\n" {
+		t.Fatalf("out %q", got)
+	}
+}
+
+func mustAd(t *testing.T, s string) *classad.ClassAd {
+	t.Helper()
+	a, err := classad.Parse(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
 }

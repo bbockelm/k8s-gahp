@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/PelicanPlatform/classad v0.46.1
-	github.com/bbockelm/golang-gahp v0.0.0-20261202003236-337617494755
+	github.com/bbockelm/golang-gahp v0.0.0-20261202010848-4a0f6d12cc35
 	github.com/htcondor/golang-htcondor v0.27.0
 	k8s.io/api v0.37.3
 	k8s.io/apimachinery v0.37.3
@@ -62,7 +62,7 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
-	golang.org/x/time v0.15.0 // indirect
+	golang.org/x/time v0.16.0 // indirect
 	google.golang.org/protobuf v1.36.12-0.20260120151049-f2248ac996af // indirect
 	gopkg.in/evanphx/json-patch.v4 v4.13.0 // indirect
 	gopkg.in/inf.v0 v0.9.1 // indirect

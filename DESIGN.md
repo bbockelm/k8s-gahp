@@ -119,7 +119,9 @@ skip.
 | Restart safety, idempotent submit | Done |
 | Pod template, per-job patch (opt-in), GPU, CPU/disk limits | Done |
 | Published runner image (`ghcr.io/bbockelm/k8s-gahp-runner`) | Not done: needs the GitHub repo and a release workflow |
-| Credentials in the credd (a kubeconfig or token per user) | Not done; the user's kubeconfig or a site one |
+| Per-job cluster (`K8sKubeconfig`, `K8sContext`) carried in the job id; a GAHP with no cluster of its own | Done, tested on k3s (a second GAHP finishing the job from its id) |
+| Repeated submit returns the live pod (golang-gahp `SubmitKey`, `blahtest.SubmitIsIdempotent`) | Done, tested |
+| Credentials in the credd (a kubeconfig or token per user) | Not done; the user's kubeconfig, a site one, or one per job |
 | Namespace isolation with a shared site identity | Not done: `K8S_GAHP_ALLOWED_NAMESPACES` only limits the choice |
 | Hold/resume (`BLAH_JOB_HOLD`), multi-node jobs, `batch_queue` | Not done; `Queue` is ignored |
 | Plugin URLs (osdf://, s3://) | Not done; http(s) only |

@@ -75,6 +75,7 @@ name.
 | `K8S_GAHP_STATE_DIR` | `~/.k8s_gahp` | per-user record of finished jobs |
 | `K8S_GAHP_CLEANUP` | true | delete pods once their outputs are delivered |
 | `K8S_GAHP_MAX_TRANSFERS` | 8 | concurrent stage-ins and stage-outs per GAHP |
+| `K8S_GAHP_QPS`, `K8S_GAHP_BURST` | 20, 40 | requests per second (and burst) to each API server |
 | `K8S_GAHP_LOG` | | log file; without one, warnings go to the gridmanager log |
 | `K8S_GAHP_DEBUG` | false | debug logging |
 
@@ -141,6 +142,29 @@ queue
 
 HTCondor-CE routes that pass `k8s_image`, `RequestCpus` and `RequestDisk`
 through `CERequirements` for the blahp's kubernetes scripts work unchanged.
+
+## Several clusters (GlideinWMS factories)
+
+One GAHP serves every job of a user on a schedd. A job may name its own
+cluster, overriding the GAHP's:
+
+| Job attribute | Overrides |
+|---|---|
+| `+remote_K8sKubeconfig = "/abs/path"` | `K8S_GAHP_KUBECONFIG` |
+| `+remote_K8sContext = "<context>"` | `K8S_GAHP_CONTEXT` |
+| `+remote_k8s_namespace` | the cluster's default namespace |
+
+A factory needs no cluster of its own: leave `K8S_GAHP_KUBECONFIG` unset
+(and no `~/.kube/config`), and set the attributes per entry. The job id
+records the cluster (`kubernetes/<ns>/<pod>?context=...&kubeconfig=...`), so
+status and removal reach it after a restart. A job naming no cluster on
+such a GAHP is held with the reason.
+
+Pods are labelled with a hash of the gridmanager's `JobDirectory` and carry
+it in full; a submit the gridmanager repeats after a lost reply returns the
+live pod. The name is unique across access points as long as
+`COLLECTOR_HOST` names the pool and `GLOBAL_JOB_ID_WITH_TIME` is not turned
+off; the GAHP warns at startup otherwise.
 
 ## Operations
 
