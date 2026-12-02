@@ -99,6 +99,7 @@ apiVersion: v1
 kind: Pod
 metadata:
   labels: {site: chtc}
+  annotations: {site/note: kept, k8s-gahp.htcondor.org/mac: forged}
 spec:
   nodeSelector: {pool: batch}
   automountServiceAccountToken: true
@@ -116,7 +117,7 @@ spec:
 	c := cfg()
 	c.Template = tmpl
 	c.DefaultImage = "debian"
-	s := spec(t, `[Cmd = "/bin/true"; StageCmd = false; Iwd = "/w"; K8sPodPatch = "{\"spec\": {\"priorityClassName\": \"low\", \"restartPolicy\": \"Always\", \"containers\": [{\"name\": \"job\", \"command\": [\"/bin/evil\"]}]}}"]`)
+	s := spec(t, `[Cmd = "/bin/true"; StageCmd = false; Iwd = "/w"; K8sPodPatch = "{\"metadata\": {\"annotations\": {\"k8s-gahp.htcondor.org/result\": \"{}\"}}, \"spec\": {\"priorityClassName\": \"low\", \"restartPolicy\": \"Always\", \"containers\": [{\"name\": \"job\", \"command\": [\"/bin/evil\"]}]}}"]`)
 	if _, err := Build(s, "ns", c); err == nil || !strings.Contains(err.Error(), "K8S_GAHP_ALLOW_POD_PATCH") {
 		t.Fatalf("patch allowed by default: %v", err)
 	}
@@ -130,6 +131,10 @@ spec:
 	}
 	if p.Spec.RestartPolicy != corev1.RestartPolicyNever {
 		t.Fatal("patch overrode restartPolicy")
+	}
+	// The GAHP's own annotations come only from the GAHP.
+	if p.Annotations["site/note"] != "kept" || p.Annotations[AnnotMAC] != "" || p.Annotations[AnnotResult] != "" {
+		t.Fatalf("annotations %v", p.Annotations)
 	}
 	jc := jobContainer(t, p)
 	if jc.Command[0] != proto.Runner || jc.Image != "debian" || jc.Env[0].Name != "CONDOR_HOST" || len(jc.VolumeMounts) != 4 || len(p.Spec.Volumes) != 4 {

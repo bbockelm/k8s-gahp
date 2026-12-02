@@ -46,21 +46,26 @@ Pod defaults: `restartPolicy: Never`, `automountServiceAccountToken: false`,
    in the namespace (SelfSubjectAccessReview, cached per namespace), and
    creates the pod with `generateName`. Labels: managed-by, user, a hash of
    the gridmanager's `JobDirectory`. Annotation `transfer`: Iwd, inputs,
-   outputs, remaps.
-   - A repeated submit (the gridmanager lost the reply) finds the live pod
-     for the same `JobDirectory` and returns it.
+   outputs, remaps. It then signs the pod (annotation `mac`, see
+   [Trust](#trust)); a pod it cannot sign is deleted.
+   - A repeated submit (the gridmanager lost the reply) finds the live,
+     signed pod for the same `JobDirectory` and returns it. An unsigned one
+     (the GAHP died between creating and signing it) is deleted and
+     replaced.
 2. **Controller.** A label-filtered pod informer per namespace feeds a work
-   queue. For each pod:
+   queue. A pod whose signature does not verify is left alone. For each
+   other pod:
    - stager running, inputs not staged: stream a tar of the inputs into
      `untar` in the stager; annotate `staged=true`. `untar` refuses a second
      delivery once `inputs-done` exists.
    - job container terminated: `tar` the outputs (named, or `--all`: new and
      modified top-level files), unpack into Iwd with remaps, save a state
-     record locally, annotate `result`, exec `finish`, delete the pod (UID
-     precondition).
+     record locally, annotate `result` and `result-mac`, exec `finish`,
+     delete the pod (UID precondition).
    - failures retry with backoff; the latest is reported by Status as an
      error, so the gridmanager holds the job after
-     `BATCH_GAHP_CHECK_STATUS_ATTEMPTS`.
+     `BATCH_GAHP_CHECK_STATUS_ATTEMPTS`. A transfer that moves no data for
+     10 minutes is abandoned and retried.
 3. **Status** only reads: the state record, else the pod (cache, then API).
    | Pod | JobStatus |
    |---|---|
@@ -69,13 +74,61 @@ Pod defaults: `restartPolicy: Never`, `automountServiceAccountToken: false`,
    | `result` recorded | 4 with ExitCode or ExitSignal, wall/user/sys time, ImageSize, WorkerNode; held for missing outputs, OOM, runtime exceeded, a job that never started |
    | ended without `result` | held: eviction, deadline, stager OOM, timeouts |
    | being deleted, or gone without a record | held |
-4. **Cancel** deletes the pod.
+   | signature missing or wrong | held; nothing on the pod is used |
+4. **Cancel** reads the pod and deletes it (UID precondition) only if it
+   has this GAHP's labels for this user, is in an allowed namespace, and
+   its signature verifies or it has none (k8s_gahp v0.1.0's pods).
 5. **Ping** checks only that the API server answers. Configuration and
    permission problems fail the submit, so the job is held with the reason
    rather than left idle by a failed ping.
 
 A restarted GAHP resumes every job from its pod: the gridmanager's status
 queries start the namespace's informer.
+
+## Trust
+
+The GAHP reads and writes files on the access point as its user, at paths
+taken from the pod's `transfer` annotation. Anyone who can create or patch
+pods in a namespace the GAHP watches can set that annotation, so the GAHP
+trusts it only under a MAC:
+
+- **Key.** 32 random bytes in `<K8S_GAHP_STATE_DIR>/pod-signing.key`
+  (mode 0600), made on first use (written to a temporary file, then
+  hard-linked into place, so concurrent GAHPs agree). The directory must
+  be the user's and writable by no one else; the key must be a regular
+  file, the user's, readable by no one else. Otherwise no job runs and
+  submits fail with the reason. Every GAHP of the user sharing the
+  directory (one per schedd, and restarts) shares the key; another access
+  point's GAHP, with its own key, ignores these pods.
+- **`mac`**: HMAC-SHA256 over a length-prefixed encoding of the namespace,
+  pod name, pod UID, `job-directory` and `transfer` annotations. The UID is
+  the API server's, so the MAC is valid on no other pod, including one
+  later created under the same name. Submit adds it with a JSON patch that
+  tests the UID.
+- **`result-mac`**: the same over the pod's identity and the `result` the
+  GAHP recorded after taking the outputs.
+- Templates and `K8sPodPatch` cannot set `k8s-gahp.htcondor.org/`
+  annotations.
+
+What the MAC does not cover:
+
+- The exit record comes from the runner in the job container, which the
+  job can rewrite; a job can report any exit code, as with any batch
+  system.
+- `staged` is unsigned: changing it can only make the GAHP re-send the
+  inputs (the runner discards a second delivery) or skip them (the job
+  is held when its inputs never arrive).
+- Whoever can modify pods in the namespace can change the job's image or
+  its outputs before they are taken. Kubernetes namespaces, not the MAC,
+  separate users; do not share job namespaces with untrusted principals.
+
+**Job-named kubeconfigs** (`K8sKubeconfig`, `?kubeconfig=` in a job id) may
+come from an ad whose author is not the GAHP's user. The GAHP reads the
+file through one descriptor and uses it only if it is a regular file owned
+by the GAHP's user or root, writable by neither group nor others, and the
+selected user has no `exec` or `auth-provider` credential plugin (those run
+commands as the GAHP's user) unless `K8S_GAHP_ALLOW_JOB_KUBECONFIG_PLUGINS`
+is set. The administrator's kubeconfig is not restricted.
 
 ## Job attributes
 
@@ -100,10 +153,11 @@ The gridmanager copies only some attributes into the submit ad; others need
 
 | Suite | What |
 |---|---|
-| `cmd/k8s-gahp-runner` | the runner's run/stage/untar/tar cycle, timeouts, signals, path escapes |
+| `cmd/k8s-gahp-runner` | the runner's run/stage/untar/tar cycle, timeouts, signals, path escapes, FIFOs under output names |
 | `internal/jobspec`, `internal/podspec` | ad parsing, CERequirements, the pod, templates, patches |
-| `backend` | status mapping, output extraction (escapes, symlinks in Iwd), idempotent submit, permission check (fake clientset) |
-| `test/k3s` | k3s in Docker: a full job, all-outputs, missing output, bad image, OOM, runtime limit, cancel, 64 MiB round trip, a second GAHP finishing the first's job, pod templates |
+| `backend` | status mapping, output extraction (escapes, symlinks in Iwd), idempotent submit, permission check, signing: planted, tampered, copied and recreated pods, forged results, cancel limits, the key's checks, stalled transfers (fake clientset) |
+| `cmd/k8s_gahp` | job-named kubeconfigs: plugins refused before they run, file ownership and mode |
+| `test/k3s` | k3s in Docker: a full job, all-outputs, missing output, bad image, OOM, runtime limit, cancel, 64 MiB round trip, a second GAHP finishing the first's job, pod templates, a tampered pod held |
 | `test/condor` | a mini HTCondor pool with the real gridmanager and k3s: a job with remaps and exit code, a held bad image, `condor_rm`, the GAHP killed mid-job |
 
 Both integration suites skip without Docker (and HTCondor); CI fails on a

@@ -36,7 +36,13 @@ jobs:
           # A tag is the release version (v1.2.3); the binary's default
           # runner image is ghcr.io/bbockelm/k8s-gahp-runner:<this>, which
           # release-container.yml pushes for the same tag.
+          # The version reaches make and shell recipes unquoted: accept
+          # only a plain version tag.
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            if ! [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+              echo "::error::tag is not a version (v1.2.3 or v1.2.3-rc.1)"
+              exit 1
+            fi
             echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
           else
             echo "version=$(git describe --tags --always --dirty)" >> "$GITHUB_OUTPUT"

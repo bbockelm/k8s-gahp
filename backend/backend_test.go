@@ -6,16 +6,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/PelicanPlatform/classad/classad"
 	authzv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -196,6 +199,19 @@ func TestReadAllOutputs(t *testing.T) {
 
 func fakeBackend(t *testing.T, allowed bool) (*Backend, *fake.Clientset) {
 	t.Helper()
+	cs := fakeCluster(allowed)
+	b := New(cs, nil, Config{
+		Pod:               podspec.Config{RunnerImage: "r", DefaultImage: "alpine", User: "alice"},
+		AllowedNamespaces: []string{"default", "team"},
+		StateDir:          t.TempDir(),
+	}, nil)
+	t.Cleanup(b.Close)
+	return b, cs
+}
+
+// fakeCluster is a fake API server that names and assigns UIDs to created
+// pods and answers access reviews (exec allowed when allowed).
+func fakeCluster(allowed bool) *fake.Clientset {
 	cs := fake.NewClientset()
 	cs.PrependReactor("create", "selfsubjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		r := a.(k8stesting.CreateAction).GetObject().(*authzv1.SelfSubjectAccessReview)
@@ -209,15 +225,12 @@ func fakeBackend(t *testing.T, allowed bool) (*Backend, *fake.Clientset) {
 			n++
 			p.Name = p.GenerateName + string(rune('a'+n))
 		}
+		if p.UID == "" {
+			p.UID = types.UID(fmt.Sprintf("uid-%s-%d", p.Name, time.Now().UnixNano()))
+		}
 		return false, nil, nil
 	})
-	b := New(cs, nil, Config{
-		Pod:               podspec.Config{RunnerImage: "r", DefaultImage: "alpine", User: "alice"},
-		AllowedNamespaces: []string{"default", "team"},
-		StateDir:          t.TempDir(),
-	}, nil)
-	t.Cleanup(b.Close)
-	return b, cs
+	return cs
 }
 
 func TestSubmitIsIdempotentAndChecked(t *testing.T) {

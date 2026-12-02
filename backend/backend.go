@@ -10,13 +10,15 @@
 //
 // Everything needed to finish a job is on its pod, and the job id names the
 // pod and, when the job chose one, its cluster (kubeconfig and context), so
-// a restarted GAHP finishes jobs an earlier one started. One GAHP serves
-// every job of a user on a schedd, which in a GlideinWMS factory spans
-// several clusters.
+// a restarted GAHP finishes jobs an earlier one started. What the pod
+// carries is trusted only under a MAC made with a key kept in the state
+// directory (see sign.go). One GAHP serves every job of a user on a
+// schedd, which in a GlideinWMS factory spans several clusters.
 package backend
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -24,6 +26,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -95,7 +98,9 @@ type Config struct {
 	// K8sContext); nil refuses such jobs.
 	Connect func(ClusterRef) (*Connection, error)
 	// StateDir records delivered jobs, so a status query after the pod is
-	// deleted still answers. Without it pods are kept.
+	// deleted still answers, and holds the key that signs pods. Without it
+	// pods are kept, and the key lasts only as long as the Backend: a
+	// restarted GAHP cannot finish the jobs.
 	StateDir string
 	// Cleanup deletes a pod once its outputs are delivered.
 	Cleanup bool
@@ -105,7 +110,10 @@ type Config struct {
 	FileMode fs.FileMode
 	// Resync re-examines every pod this often, retrying stalled work.
 	Resync time.Duration
-	Logger *slog.Logger
+	// StallTimeout abandons (and retries) a transfer that has moved no data
+	// for this long.
+	StallTimeout time.Duration
+	Logger       *slog.Logger
 }
 
 // cluster is one API server and identity, with its watches.
@@ -127,6 +135,11 @@ type Backend struct {
 	// (defErr), in which case only jobs naming a cluster can run.
 	def    *cluster
 	defErr error
+	// key signs and verifies what the GAHP records on its pods; keyErr is
+	// why there is none (an unsafe state directory), which fails every
+	// submit and leaves every pod alone.
+	key    []byte
+	keyErr error
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -163,6 +176,9 @@ func New(cs kubernetes.Interface, ex Execer, cfg Config, initErr error) *Backend
 	if cfg.DefaultNamespace == "" {
 		cfg.DefaultNamespace = "default"
 	}
+	if cfg.StallTimeout <= 0 {
+		cfg.StallTimeout = 10 * time.Minute
+	}
 	log := cfg.Logger
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -179,6 +195,15 @@ func New(cs kubernetes.Interface, ex Execer, cfg Config, initErr error) *Backend
 		clusters:  map[string]*cluster{},
 		failures:  map[string]error{},
 		cancelled: map[string]bool{},
+	}
+	if cfg.StateDir != "" {
+		b.key, b.keyErr = loadKey(cfg.StateDir)
+		if b.keyErr != nil {
+			log.Error("no signing key; no job can run", "err", b.keyErr)
+		}
+	} else {
+		b.key = make([]byte, keySize)
+		_, b.keyErr = rand.Read(b.key)
 	}
 	if initErr == nil && cs != nil {
 		b.def = &cluster{cs: cs, exec: ex, defaultNS: cfg.DefaultNamespace, namespaces: map[string]*nsWatch{}, execOK: map[string]error{}}
@@ -318,6 +343,9 @@ func (b *Backend) namespaceFor(c *cluster, spec *jobspec.Spec) (string, error) {
 
 // Submit creates the job's pod.
 func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, error) {
+	if b.keyErr != nil {
+		return "", b.keyErr
+	}
 	spec, err := jobspec.Parse(ad)
 	if err != nil {
 		return "", err
@@ -341,10 +369,11 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 	b.watch(c, ns)
 
 	// The gridmanager repeats a submit whose reply it lost (the GAHP
-	// restarted mid-command). A live pod for the same key is that earlier
-	// submit; after a hold and release the gridmanager has cancelled the
-	// old pod first, so a live one is never stale. The label holds the
-	// key's hash; the annotation holds the key, compared in full.
+	// restarted mid-command). A live, signed pod for the same key is that
+	// earlier submit; after a hold and release the gridmanager has
+	// cancelled the old pod first, so a live one is never stale. The label
+	// holds the key's hash; the annotation holds the key, compared in full
+	// and covered by the MAC.
 	if jobKey, keyHash, ok := blah.SubmitKey(ad); ok {
 		sel := labels.SelectorFromSet(labels.Set{
 			podspec.LabelManagedBy: podspec.ManagedBy,
@@ -355,10 +384,21 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 		if err != nil {
 			return "", fmt.Errorf("listing pods in %s: %w", ns, err)
 		}
-		for _, p := range pods.Items {
-			if p.DeletionTimestamp == nil && p.Annotations[podspec.AnnotJobDir] == jobKey {
+		for i := range pods.Items {
+			p := &pods.Items[i]
+			if p.DeletionTimestamp != nil || p.Annotations[podspec.AnnotJobDir] != jobKey {
+				continue
+			}
+			switch err := b.verify(p); {
+			case err == nil:
 				b.log.Info("submit repeated; returning the existing pod", "pod", key(ns, p.Name))
 				return jobIDOn(c, ns, p.Name), nil
+			case errors.Is(err, errUnsigned):
+				// Created, then the GAHP died before signing it: it never
+				// got its inputs. Replace it.
+				b.deletePod(ctx, c, p)
+			default:
+				b.log.Warn("ignoring a pod that fails verification", "pod", key(ns, p.Name))
 			}
 		}
 	}
@@ -370,9 +410,24 @@ func (b *Backend) Submit(ctx context.Context, ad *classad.ClassAd) (string, erro
 	if err != nil {
 		return "", fmt.Errorf("creating the pod in %s: %w", ns, err)
 	}
+	// The MAC covers the UID, which exists only once the pod does. Until
+	// it is signed the controller leaves the pod alone.
+	if err := b.annotate(ctx, c, created, map[string]string{podspec.AnnotMAC: podMAC(b.key, created)}); err != nil {
+		b.deletePod(context.WithoutCancel(ctx), c, created)
+		return "", err
+	}
 	b.log.Info("pod created", "pod", key(ns, created.Name), "cluster", c.key, "image", jobContainerImage(created))
 	b.queue.Add(qkey(c, ns, created.Name))
 	return jobIDOn(c, ns, created.Name), nil
+}
+
+// deletePod deletes p, and not a pod since created under its name.
+func (b *Backend) deletePod(ctx context.Context, c *cluster, p *corev1.Pod) {
+	uid := p.UID
+	err := c.cs.CoreV1().Pods(p.Namespace).Delete(ctx, p.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+	if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+		b.log.Warn("could not delete a pod", "pod", key(p.Namespace, p.Name), "err", err)
+	}
 }
 
 func unwrapPath(err error) error {
@@ -481,6 +536,21 @@ func (b *Backend) Status(ctx context.Context, id string) (*classad.ClassAd, erro
 	if pod.Labels[podspec.LabelUser] != b.userLabel() {
 		return nil, blah.Errorf(1, "Job %s belongs to another user", id)
 	}
+	if err := b.verify(pod); err != nil {
+		if b.keyErr != nil {
+			return nil, err
+		}
+		// The cache may not yet have the signature submit added just after
+		// creating the pod; the API server has the last word.
+		fresh, gerr := c.cs.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
+		if gerr != nil {
+			return nil, gerr
+		}
+		if err = b.verify(fresh); err != nil {
+			return heldAd(id, unverifiedReason(ns, name, err)), nil
+		}
+		pod = fresh
+	}
 	b.queue.Add(k) // resume driving it after a GAHP restart
 	b.mu.Lock()
 	terr := b.failures[k]
@@ -488,7 +558,8 @@ func (b *Backend) Status(ctx context.Context, id string) (*classad.ClassAd, erro
 	return podStatus(id, pod, terr)
 }
 
-// Cancel deletes the job's pod.
+// Cancel deletes the job's pod: only a pod this GAHP made for this user,
+// in a namespace jobs may use.
 func (b *Backend) Cancel(ctx context.Context, id string) error {
 	ns, name, ref, err := parseJobID(id)
 	if err != nil {
@@ -501,9 +572,27 @@ func (b *Backend) Cancel(ctx context.Context, id string) error {
 	if ns == "" {
 		ns = c.defaultNS
 	}
-	err = c.cs.CoreV1().Pods(ns).Delete(ctx, name, metav1.DeleteOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
+	if len(b.cfg.AllowedNamespaces) > 0 && !slices.Contains(b.cfg.AllowedNamespaces, ns) {
+		return blah.Errorf(1, "namespace %s is not allowed on this access point", ns)
+	}
+	pod, err := c.cs.CoreV1().Pods(ns).Get(ctx, name, metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
 		return err
+	case pod.Labels[podspec.LabelManagedBy] != podspec.ManagedBy || pod.Labels[podspec.LabelUser] != b.userLabel():
+		return blah.Errorf(1, "Pod %s was not made by k8s_gahp for this user; not deleting it", key(ns, name))
+	default:
+		// A pod from k8s_gahp v0.1.0 has no signature; its labels say it
+		// is this user's, and deleting it is how its held job leaves.
+		if err := b.verify(pod); err != nil && !errors.Is(err, errUnsigned) {
+			return blah.Errorf(1, "Pod %s fails verification; not deleting it", key(ns, name))
+		}
+		uid := pod.UID
+		err = c.cs.CoreV1().Pods(ns).Delete(ctx, name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}})
+		if err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
 	}
 	b.removeState(ref, ns, name)
 	k := qkey(c, ns, name)
@@ -618,6 +707,12 @@ func (b *Backend) sync(k string) error {
 	if pod.Labels[podspec.LabelManagedBy] != podspec.ManagedBy || pod.Labels[podspec.LabelUser] != b.userLabel() || pod.DeletionTimestamp != nil {
 		return nil
 	}
+	if err := b.verify(pod); err != nil {
+		// Not this GAHP's (another access point's, or planted), not yet
+		// signed, or tampered with: never act on it.
+		b.log.Debug("ignoring pod", "pod", key(ns, name), "err", err)
+		return nil
+	}
 	if pod.Annotations[podspec.AnnotResult] != "" {
 		return b.finish(c, pod)
 	}
@@ -650,21 +745,26 @@ func (b *Backend) acquire() error {
 func (b *Backend) release() { <-b.slots }
 
 func (b *Backend) stageIn(c *cluster, pod *corev1.Pod) error {
-	tr := transferOf(pod)
+	tr, err := b.verifiedTransfer(pod)
+	if err != nil {
+		return err
+	}
 	if err := b.acquire(); err != nil {
 		return err
 	}
 	defer b.release()
 	start := time.Now()
+	ctx, progress, stop := watchStall(b.ctx, b.cfg.StallTimeout)
+	defer stop()
 	pr, pw := io.Pipe()
 	go func() { pw.CloseWithError(writeInputs(pw, tr.Inputs)) }()
 	var out strings.Builder
-	err := c.exec.Exec(b.ctx, pod.Namespace, pod.Name, proto.StagerContainer, []string{proto.StagerRunner, "untar"}, pr, &out)
+	err = c.exec.Exec(ctx, pod.Namespace, pod.Name, proto.StagerContainer, []string{proto.StagerRunner, "untar"}, progressReader{pr, progress}, &out)
 	pr.CloseWithError(errors.New("exec ended"))
 	if err != nil {
-		return fmt.Errorf("staging inputs into %s: %w", key(pod.Namespace, pod.Name), err)
+		return fmt.Errorf("staging inputs into %s: %w", key(pod.Namespace, pod.Name), stallCause(ctx, err))
 	}
-	if err := b.annotate(c, pod, podspec.AnnotStaged, "true"); err != nil {
+	if err := b.annotate(b.ctx, c, pod, map[string]string{podspec.AnnotStaged: "true"}); err != nil {
 		return err
 	}
 	b.log.Info("inputs staged", "pod", key(pod.Namespace, pod.Name), "files", len(tr.Inputs), "seconds", time.Since(start).Seconds())
@@ -672,7 +772,10 @@ func (b *Backend) stageIn(c *cluster, pod *corev1.Pod) error {
 }
 
 func (b *Backend) collect(c *cluster, pod *corev1.Pod, term *corev1.ContainerStateTerminated) error {
-	tr := transferOf(pod)
+	tr, err := b.verifiedTransfer(pod)
+	if err != nil {
+		return err
+	}
 	args := []string{proto.StagerRunner, "tar"}
 	if tr.AllOutputs {
 		// --all covers new top-level files; stdout and stderr are among them.
@@ -688,6 +791,8 @@ func (b *Backend) collect(c *cluster, pod *corev1.Pod, term *corev1.ContainerSta
 	}
 	defer b.release()
 	start := time.Now()
+	ctx, progress, stop := watchStall(b.ctx, b.cfg.StallTimeout)
+	defer stop()
 	pr, pw := io.Pipe()
 	type rd struct {
 		res     *Result
@@ -700,11 +805,11 @@ func (b *Backend) collect(c *cluster, pod *corev1.Pod, term *corev1.ContainerSta
 		_, _ = io.Copy(io.Discard, pr) // let the exec finish on a read error
 		done <- rd{res, gotExit, err}
 	}()
-	err := c.exec.Exec(b.ctx, pod.Namespace, pod.Name, proto.StagerContainer, args, nil, pw)
+	err = c.exec.Exec(ctx, pod.Namespace, pod.Name, proto.StagerContainer, args, nil, progressWriter{pw, progress})
 	pw.CloseWithError(err)
 	r := <-done
 	if err != nil {
-		return fmt.Errorf("collecting outputs from %s: %w", key(pod.Namespace, pod.Name), err)
+		return fmt.Errorf("collecting outputs from %s: %w", key(pod.Namespace, pod.Name), stallCause(ctx, err))
 	}
 	if r.err != nil {
 		return fmt.Errorf("collecting outputs from %s: %w", key(pod.Namespace, pod.Name), r.err)
@@ -720,10 +825,13 @@ func (b *Backend) collect(c *cluster, pod *corev1.Pod, term *corev1.ContainerSta
 	if err != nil {
 		return err
 	}
-	if err := b.annotate(c, pod, podspec.AnnotResult, raw); err != nil {
+	rmac := resultMAC(b.key, pod, raw)
+	if err := b.annotate(b.ctx, c, pod, map[string]string{podspec.AnnotResult: raw, podspec.AnnotResultMAC: rmac}); err != nil {
 		return err
 	}
+	pod = pod.DeepCopy() // pod is the informer's; never write to it
 	pod.Annotations[podspec.AnnotResult] = raw
+	pod.Annotations[podspec.AnnotResultMAC] = rmac
 	return b.finish(c, pod)
 }
 
@@ -731,7 +839,9 @@ func (b *Backend) collect(c *cluster, pod *corev1.Pod, term *corev1.ContainerSta
 // locally, deletes the pod.
 func (b *Backend) finish(c *cluster, pod *corev1.Pod) error {
 	if pod.Status.Phase == corev1.PodRunning {
-		err := c.exec.Exec(b.ctx, pod.Namespace, pod.Name, proto.StagerContainer, []string{proto.StagerRunner, "finish"}, nil, io.Discard)
+		ctx, cancel := context.WithTimeout(b.ctx, 2*time.Minute)
+		err := c.exec.Exec(ctx, pod.Namespace, pod.Name, proto.StagerContainer, []string{proto.StagerRunner, "finish"}, nil, io.Discard)
+		cancel()
 		if err != nil && !apierrors.IsNotFound(err) {
 			b.log.Warn("could not release the stager; it will time out", "pod", key(pod.Namespace, pod.Name), "err", err)
 		}
@@ -747,16 +857,31 @@ func (b *Backend) finish(c *cluster, pod *corev1.Pod) error {
 	return nil
 }
 
-func (b *Backend) annotate(c *cluster, pod *corev1.Pod, k, v string) error {
-	patch, err := jsonString(map[string]any{"metadata": map[string]any{"annotations": map[string]string{k: v}}})
+// annotate sets annotations on pod, and only on pod: the patch tests its
+// UID, so a pod since created under the same name is left alone.
+func (b *Backend) annotate(ctx context.Context, c *cluster, pod *corev1.Pod, kv map[string]string) error {
+	ops := []map[string]any{{"op": "test", "path": "/metadata/uid", "value": string(pod.UID)}}
+	if pod.Annotations == nil {
+		ops = append(ops, map[string]any{"op": "add", "path": "/metadata/annotations", "value": map[string]string{}})
+	}
+	var names []string
+	for _, k := range slices.Sorted(maps.Keys(kv)) {
+		ops = append(ops, map[string]any{"op": "add", "path": "/metadata/annotations/" + jsonPointerEscape(k), "value": kv[k]})
+		names = append(names, strings.TrimPrefix(k, podspec.Prefix))
+	}
+	patch, err := jsonString(ops)
 	if err != nil {
 		return err
 	}
-	_, err = c.cs.CoreV1().Pods(pod.Namespace).Patch(b.ctx, pod.Name, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{})
+	_, err = c.cs.CoreV1().Pods(pod.Namespace).Patch(ctx, pod.Name, types.JSONPatchType, []byte(patch), metav1.PatchOptions{})
 	if err != nil {
-		return fmt.Errorf("recording %s on %s: %w", strings.TrimPrefix(k, podspec.Prefix), key(pod.Namespace, pod.Name), err)
+		return fmt.Errorf("recording %s on %s: %w", strings.Join(names, ", "), key(pod.Namespace, pod.Name), err)
 	}
 	return nil
+}
+
+func jsonPointerEscape(s string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(s, "~", "~0"), "/", "~1")
 }
 
 // ---- local state ----
@@ -798,12 +923,21 @@ func (b *Backend) saveState(ref ClusterRef, ns, name string, ad *classad.ClassAd
 		b.log.Warn("state dir", "err", err)
 		return
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, []byte(ad.String()), 0o600); err == nil {
-		if err := os.Rename(tmp, p); err != nil {
-			b.log.Warn("saving state", "err", err)
-		}
-	} else {
+	f, err := os.CreateTemp(b.cfg.StateDir, stateTmpPrefix+"*"+stateTmpSuffix)
+	if err != nil {
+		b.log.Warn("saving state", "err", err)
+		return
+	}
+	tmp := f.Name()
+	_, err = f.WriteString(ad.String())
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, p)
+	}
+	if err != nil {
+		os.Remove(tmp)
 		b.log.Warn("saving state", "err", err)
 	}
 }
@@ -812,6 +946,20 @@ func (b *Backend) removeState(ref ClusterRef, ns, name string) {
 	if p := b.statePath(ref, ns, name); p != "" {
 		_ = os.Remove(p)
 	}
+}
+
+// Names of state records and of their temporary files.
+const (
+	stateSuffix    = ".ad"
+	stateTmpPrefix = ".state-"
+	stateTmpSuffix = ".tmp"
+)
+
+// isStateFile says whether name is a state record (or a leftover temporary
+// file of one): the only files PruneState removes.
+func isStateFile(name string) bool {
+	return strings.HasSuffix(name, stateSuffix) || strings.HasSuffix(name, stateSuffix+".tmp") ||
+		(strings.HasPrefix(name, stateTmpPrefix) && strings.HasSuffix(name, stateTmpSuffix))
 }
 
 // PruneState removes state records older than age.
@@ -825,6 +973,9 @@ func (b *Backend) PruneState(age time.Duration) {
 	}
 	cutoff := time.Now().Add(-age)
 	for _, e := range ents {
+		if !e.Type().IsRegular() || !isStateFile(e.Name()) {
+			continue
+		}
 		if fi, err := e.Info(); err == nil && fi.ModTime().Before(cutoff) {
 			_ = os.Remove(filepath.Join(b.cfg.StateDir, e.Name()))
 		}

@@ -116,6 +116,7 @@ var knobs = []struct{ name, help string }{
 	{"K8S_GAHP_IN_CLUSTER", "use the pod's service account (the access point runs in the cluster)"},
 	{"K8S_GAHP_NAMESPACE", "namespace for jobs that name none (default: the context's, else default)"},
 	{"K8S_GAHP_ALLOWED_NAMESPACES", "namespaces jobs may choose (default: any)"},
+	{"K8S_GAHP_ALLOW_JOB_KUBECONFIG_PLUGINS", "let a kubeconfig a job names (K8sKubeconfig) run exec or auth-provider credential plugins (default false)"},
 	{"K8S_GAHP_RUNNER_IMAGE", "image holding the in-pod runner"},
 	{"K8S_GAHP_DEFAULT_IMAGE", "image for jobs that name none"},
 	{"K8S_GAHP_POD_TEMPLATE", "YAML pod template every job's pod starts from"},
@@ -125,7 +126,7 @@ var knobs = []struct{ name, help string }{
 	{"K8S_GAHP_DISK_LIMIT", "also limit ephemeral storage to RequestDisk (default false)"},
 	{"K8S_GAHP_STAGE_TIMEOUT", "seconds a started pod waits for its inputs (default 21600)"},
 	{"K8S_GAHP_COLLECT_TIMEOUT", "seconds a finished pod waits for its outputs to be taken (default 86400)"},
-	{"K8S_GAHP_STATE_DIR", "local record of delivered jobs (default ~/.k8s_gahp)"},
+	{"K8S_GAHP_STATE_DIR", "local record of delivered jobs and the pod-signing key (default ~/.k8s_gahp)"},
 	{"K8S_GAHP_CLEANUP", "delete pods once their outputs are delivered (default true)"},
 	{"K8S_GAHP_QPS", "requests per second to each API server (default 20)"},
 	{"K8S_GAHP_BURST", "request burst to each API server (default 40)"},
@@ -188,12 +189,23 @@ func run() error {
 		initErr = err
 		log.Warn("no Kubernetes cluster of the GAHP's own; only jobs naming one (K8sKubeconfig, K8sContext) can run", "err", err)
 	}
+	allowPlugins := s.boolean("K8S_GAHP_ALLOW_JOB_KUBECONFIG_PLUGINS", false)
 	connect := func(ref backend.ClusterRef) (*backend.Connection, error) {
-		path := ref.Kubeconfig
-		if path == "" {
-			path = s.get("K8S_GAHP_KUBECONFIG")
+		var (
+			jcs kubernetes.Interface
+			jrc *rest.Config
+			jns string
+			err error
+		)
+		if ref.Kubeconfig == "" {
+			// Another context of the administrator's kubeconfig.
+			jcs, jrc, jns, err = kubeClient(s, s.get("K8S_GAHP_KUBECONFIG"), ref.Context, false)
+		} else {
+			var cc clientcmd.ClientConfig
+			if cc, err = jobKubeconfig(ref.Kubeconfig, ref.Context, allowPlugins); err == nil {
+				jcs, jrc, jns, err = clientFrom(s, cc)
+			}
 		}
-		jcs, jrc, jns, err := kubeClient(s, path, ref.Context, false)
 		if err != nil {
 			return nil, err
 		}
@@ -288,6 +300,91 @@ func kubeClient(s *settings, kubeconfig, kubeContext string, inCluster bool) (ku
 			ns = n
 		}
 	}
+	return newClient(s, rc, ns)
+}
+
+// clientFrom makes a client from a loaded configuration.
+func clientFrom(s *settings, cc clientcmd.ClientConfig) (kubernetes.Interface, *rest.Config, string, error) {
+	rc, err := cc.ClientConfig()
+	if err != nil {
+		return nil, nil, "", err
+	}
+	ns := "default"
+	if n, _, err := cc.Namespace(); err == nil && n != "" {
+		ns = n
+	}
+	return newClient(s, rc, ns)
+}
+
+// jobKubeconfig loads a kubeconfig a job names. The ad's author need not
+// be the user the GAHP runs as (a GlideinWMS factory, a CE), so the file
+// must be the GAHP user's or root's and writable by no one else, and its
+// credential plugins, which run commands as the GAHP user, are refused
+// unless allowPlugins. The file is read once, through the descriptor
+// checked, so it cannot be swapped between check and use.
+func jobKubeconfig(path, kubeContext string, allowPlugins bool) (clientcmd.ClientConfig, error) {
+	data, err := readTrusted(path)
+	if err != nil {
+		return nil, fmt.Errorf("K8sKubeconfig %s: %w", path, err)
+	}
+	cfg, err := clientcmd.Load(data)
+	if err != nil {
+		return nil, fmt.Errorf("K8sKubeconfig %s: %w", path, err)
+	}
+	// Relative certificate and token paths are relative to the file, as
+	// clientcmd's own loader makes them.
+	for _, c := range cfg.Clusters {
+		c.LocationOfOrigin = path
+	}
+	for _, a := range cfg.AuthInfos {
+		a.LocationOfOrigin = path
+	}
+	if err := clientcmd.ResolveLocalPaths(cfg); err != nil {
+		return nil, fmt.Errorf("K8sKubeconfig %s: %w", path, err)
+	}
+	name := kubeContext
+	if name == "" {
+		name = cfg.CurrentContext
+	}
+	kctx, ok := cfg.Contexts[name]
+	if !ok {
+		return nil, fmt.Errorf("K8sKubeconfig %s has no context %q", path, name)
+	}
+	if ai := cfg.AuthInfos[kctx.AuthInfo]; ai != nil && (ai.Exec != nil || ai.AuthProvider != nil) && !allowPlugins {
+		return nil, fmt.Errorf("K8sKubeconfig %s: user %q uses a credential plugin (exec or auth-provider), which this access point does not allow in a kubeconfig a job names (K8S_GAHP_ALLOW_JOB_KUBECONFIG_PLUGINS)", path, kctx.AuthInfo)
+	}
+	return clientcmd.NewNonInteractiveClientConfig(*cfg, name, &clientcmd.ConfigOverrides{}, nil), nil
+}
+
+// readTrusted reads a regular file owned by this user or root and
+// writable by neither group nor others.
+func readTrusted(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return nil, fmt.Errorf("writable by group or others (mode %v)", fi.Mode().Perm())
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil, errors.New("cannot read the owner")
+	}
+	if uid := int(st.Uid); uid != os.Getuid() && uid != 0 {
+		return nil, fmt.Errorf("owned by uid %d, neither this user (uid %d) nor root", uid, os.Getuid())
+	}
+	return io.ReadAll(io.LimitReader(f, 16<<20))
+}
+
+func newClient(s *settings, rc *rest.Config, ns string) (kubernetes.Interface, *rest.Config, string, error) {
 	rc.UserAgent = "k8s_gahp/" + version
 	rc.QPS = float32(s.integer("K8S_GAHP_QPS", 20))
 	rc.Burst = s.integer("K8S_GAHP_BURST", 40)

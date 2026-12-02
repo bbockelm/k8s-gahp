@@ -19,6 +19,7 @@ import (
 	"github.com/PelicanPlatform/classad/classad"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/clientcmd"
 
@@ -258,16 +259,19 @@ func TestLargeInputAndOutput(t *testing.T) {
 }
 
 // A GAHP that exits after the submit leaves the job to the next one: all
-// it needs is on the pod.
+// it needs is on the pod, and the key that signed it in the state
+// directory.
 func TestRestartedGAHPFinishesTheJob(t *testing.T) {
 	iwd := t.TempDir()
 	write(t, filepath.Join(iwd, "in.txt"), "carried over\n", 0o644)
-	first := newBackend(t)
+	state := t.TempDir()
+	sameState := func(c *backend.Config) { c.StateDir = state }
+	first := newBackend(t, sameState)
 	id := submit(t, first, `[Cmd = "/bin/cat"; StageCmd = false; Args = "in.txt"; Iwd = "`+iwd+`";
 		TransferInput = "in.txt"; Out = "out.txt"; JobDirectory = "restart_1.0"]`)
 	first.Close()
 
-	second := newBackend(t)
+	second := newBackend(t, sameState)
 	// The gridmanager repeats a submit whose reply it lost; that must not
 	// make a second pod.
 	if again := submit(t, second, `[Cmd = "/bin/cat"; StageCmd = false; Args = "in.txt"; Iwd = "`+iwd+`";
@@ -324,8 +328,8 @@ spec:
 }
 
 // A GlideinWMS factory's GAHP: no cluster of its own; each job names its
-// kubeconfig and context. A second GAHP, with nothing recorded locally,
-// finishes the job from its id.
+// kubeconfig and context. A second GAHP (a restart: the same state
+// directory, so the same key) finishes the job from its id.
 func TestJobNamesItsCluster(t *testing.T) {
 	if cluster == nil {
 		t.Skip("no Docker")
@@ -344,11 +348,12 @@ func TestJobNamesItsCluster(t *testing.T) {
 		}
 		return &backend.Connection{Client: cs, Exec: &backend.RESTExecer{Client: cs, Config: rc}, Namespace: "default"}, nil
 	}
+	state := t.TempDir()
 	newGAHP := func() *backend.Backend {
 		b := backend.New(nil, nil, backend.Config{
 			Pod:      podspec.Config{RunnerImage: testk3s.RunnerImage, DefaultImage: testk3s.JobImage, User: "alice", StageTimeout: 120, CollectTimeout: 120},
 			Connect:  connect,
-			StateDir: t.TempDir(),
+			StateDir: state,
 			Cleanup:  true,
 			Resync:   5 * time.Second,
 		}, errors.New("no kubeconfig of the GAHP's own"))
@@ -381,4 +386,39 @@ func mustAd(t *testing.T, s string) *classad.ClassAd {
 		t.Fatal(err)
 	}
 	return a
+}
+
+// Someone with patch rights in the namespace points a live job's transfer
+// record at another file of the user's: the GAHP stops trusting the pod
+// and holds the job, reading and writing nothing.
+func TestTamperedPodIsHeld(t *testing.T) {
+	b := newBackend(t)
+	iwd := t.TempDir()
+	secret := filepath.Join(t.TempDir(), "secret")
+	write(t, secret, "do not send", 0o600)
+	target := filepath.Join(t.TempDir(), "target")
+	// The job waits for its inputs, which never come once the pod is
+	// tampered with; it would hold anyway, but only after the stage timeout.
+	id := submit(t, b, `[Cmd = "/bin/cat"; StageCmd = false; Args = "loot"; Out = "o"; Iwd = "`+iwd+`"]`)
+	ns, name, _ := backend.ParseJobID(id)
+	tr := fmt.Sprintf(`{"iwd":%q,"inputs":[{"local":%q,"remote":"loot"}],"outputs":[{"remote":"_condor_stdout","local":%q}]}`, iwd, secret, target)
+	patch := fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}}}`, podspec.AnnotTransfer, tr)
+	if _, err := cluster.Client.CoreV1().Pods(ns).Patch(context.Background(), name, types.StrategicMergePatchType, []byte(patch), metav1.PatchOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	holdReason(t, wait(t, b, id, 5), "fail verification")
+	p, err := cluster.Client.CoreV1().Pods(ns).Get(context.Background(), name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Annotations[podspec.AnnotStaged] != "" {
+		t.Fatal("the GAHP staged inputs into a tampered pod")
+	}
+	if _, err := os.Stat(target); err == nil {
+		t.Fatal("the GAHP wrote the file the tampered record named")
+	}
+	if err := b.Cancel(context.Background(), id); err == nil {
+		t.Fatal("cancel deleted a pod that fails verification")
+	}
+	_ = cluster.Client.CoreV1().Pods(ns).Delete(context.Background(), name, metav1.DeleteOptions{})
 }

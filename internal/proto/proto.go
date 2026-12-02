@@ -14,7 +14,10 @@ const (
 	// here and outputs are collected from here.
 	ScratchDir = "/k8s-gahp/scratch"
 	// ControlDir holds the runner's markers and records, an emptyDir kept
-	// out of the scratch directory so the job never sees it.
+	// out of the scratch directory so output collection never sees it. The
+	// job container mounts it read-write, because the runner there writes
+	// the exit record and the snapshot; a job can therefore rewrite its own
+	// exit record, which trusts the job no further than its exit status.
 	ControlDir = "/k8s-gahp/control"
 )
 
