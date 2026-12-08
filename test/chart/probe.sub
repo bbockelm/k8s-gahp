@@ -1,0 +1,14 @@
+# Submitted to the CE as osg01, as a factory's glidein would arrive.
+universe = vanilla
+executable = probe.sh
+arguments = $(sleep)
+transfer_input_files = input.txt
+output = probe.$(Cluster).out
+error = probe.$(Cluster).err
+log = probe.log
+should_transfer_files = YES
+when_to_transfer_output = ON_EXIT
++xcount = 1
++maxMemory = 512
++maxWallTime = 30
+queue
