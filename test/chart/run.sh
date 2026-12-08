@@ -25,6 +25,7 @@ kci() { docker exec -i $K3S kubectl -n $NS "$@"; }
 cepod() { kc get pods -l instance=test-ce1 --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}' 2>/dev/null; }
 on_ce() { local p; p=$(cepod); kci exec -i "$p" -c osg-hosted-ce -- "$@"; }
 as_osg01() { on_ce runuser -u osg01 -- bash -c "cd $TEST_DIR && $1"; }
+job_running() { kc get pods -l app.kubernetes.io/managed-by=k8s-gahp -o jsonpath='{.items[*].status.containerStatuses[?(@.name=="job")].state.running.startedAt}' | grep -q .; }
 glidein_pods() { kc get pods -l app.kubernetes.io/managed-by=k8s-gahp -o jsonpath='{range .items[*]}{.metadata.name} {.status.phase}{"\n"}{end}' 2>/dev/null; }
 
 logs() {
@@ -97,9 +98,11 @@ s=$(on_ce bash -c 'ls -ld ~osg01/.k8s_gahp | awk "{print \$NF}"; stat -c "%U %a"
 case "$s" in "/var/lib/condor-ce/k8s-gahp/osg01 osg01 700 ") pass "k8s_gahp state on the volume ($s)" ;; *) fail "state dir: [$s]" ;; esac
 
 echo "== a job, and the CE restarted under it"
-a=$(as_osg01 "condor_ce_submit -terse -a sleep=90 probe.sub" | head -1 | cut -d. -f1)
+a=$(as_osg01 "condor_ce_submit -terse -a sleep=240 probe.sub" | head -1 | cut -d. -f1)
 echo "submitted $a"
-wait_until 600 "job $a's pod running the probe" sh -c "for p in \$(docker exec $K3S kubectl -n $NS get pods -l app.kubernetes.io/managed-by=k8s-gahp -o name); do docker exec $K3S kubectl -n $NS logs \$p -c job | grep -q uid= && exit 0; done; exit 1"
+# The job's stdout goes to a file in the pod, not the container log: wait
+# for its container to run.
+wait_until 600 "job $a's pod running" job_running
 pod_a=$(glidein_pods | cut -d' ' -f1 | head -1)
 pass "job $a runs in pod $pod_a"
 old=$(cepod)
@@ -119,7 +122,7 @@ pass "pod $pod_a deleted after its outputs came back"
 echo "== condor_ce_rm"
 b=$(as_osg01 "condor_ce_submit -terse -a sleep=900 probe.sub" | head -1 | cut -d. -f1)
 echo "submitted $b"
-wait_until 600 "job $b's pod running" sh -c "docker exec $K3S kubectl -n $NS get pods -l app.kubernetes.io/managed-by=k8s-gahp --no-headers | grep -q Running"
+wait_until 600 "job $b's pod running" job_running
 pod_b=$(glidein_pods | cut -d' ' -f1 | head -1)
 as_osg01 "condor_ce_rm $b" >/dev/null
 wait_until 300 "pod $pod_b deleted after condor_ce_rm" sh -c "! docker exec $K3S kubectl -n $NS get pod $pod_b"
