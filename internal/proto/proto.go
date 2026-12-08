@@ -36,6 +36,9 @@ const (
 	// Collected is created by the GAHP once it holds the outputs; the
 	// stager then exits and the pod completes.
 	Collected = "collected"
+	// Owner is the job container's user, "uid:gid", written by the runner
+	// as it starts. The stager gives the inputs it unpacks to that user.
+	Owner = "owner"
 )
 
 // Names in the scratch directory.
