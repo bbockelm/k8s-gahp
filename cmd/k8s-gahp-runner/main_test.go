@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -125,6 +126,75 @@ func TestFullCycle(t *testing.T) {
 	}
 	if code := <-ch; code != 3 {
 		t.Fatalf("run exited %d, want the job's 3", code)
+	}
+	want := fmt.Sprintf("%d:%d\n", os.Getuid(), os.Getgid())
+	if b, _ := os.ReadFile(filepath.Join(controlDir, proto.Owner)); string(b) != want {
+		t.Fatalf("the runner recorded its user as %q, want %q", b, want)
+	}
+}
+
+// asRootStager makes untar behave as the stager does in a pod: root,
+// giving files away. It returns the chowns untar made.
+func asRootStager(t *testing.T) *map[string][2]int {
+	t.Helper()
+	got := map[string][2]int{}
+	oldChown, oldEuid, oldWait := lchown, geteuid, ownerWait
+	lchown = func(p string, uid, gid int) error {
+		rel, _ := filepath.Rel(scratchDir, p)
+		got[rel] = [2]int{uid, gid}
+		return nil
+	}
+	geteuid = func() int { return 0 }
+	ownerWait = 2 * time.Second
+	t.Cleanup(func() { lchown, geteuid, ownerWait = oldChown, oldEuid, oldWait })
+	return &got
+}
+
+func TestUntarGivesInputsToTheJobUser(t *testing.T) {
+	setup(t)
+	got := asRootStager(t)
+	// The job container records its user a moment after the stager starts.
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		os.WriteFile(filepath.Join(controlDir, proto.Owner), []byte("1000:1001\n"), 0o644)
+	}()
+	if err := untar(tarOf(t, map[string]string{"glidein_startup.sh": "x", "conf/": "", "conf/token": "t", "a/b/c": "deep"})); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][2]int{}
+	for _, p := range []string{".", "glidein_startup.sh", "conf", "conf/token", "a", "a/b", "a/b/c"} {
+		want[p] = [2]int{1000, 1001}
+	}
+	if !reflect.DeepEqual(*got, want) {
+		t.Fatalf("chowns %v, want %v", *got, want)
+	}
+	if !exists(filepath.Join(controlDir, proto.InputsDone)) {
+		t.Fatal("inputs not marked done")
+	}
+}
+
+func TestUntarLeavesARootJobsInputsAlone(t *testing.T) {
+	setup(t)
+	got := asRootStager(t)
+	os.WriteFile(filepath.Join(controlDir, proto.Owner), []byte("0:0\n"), 0o644)
+	if err := untar(tarOf(t, map[string]string{"a": "1"})); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 0 {
+		t.Fatalf("chowned %v for a job that runs as root", *got)
+	}
+}
+
+func TestUntarWithoutTheJobUserFails(t *testing.T) {
+	setup(t)
+	asRootStager(t)
+	ownerWait = 50 * time.Millisecond
+	err := untar(tarOf(t, map[string]string{"a": "1"}))
+	if err == nil || !strings.Contains(err.Error(), "never recorded its user") {
+		t.Fatalf("err %v", err)
+	}
+	if exists(filepath.Join(controlDir, proto.InputsDone)) {
+		t.Fatal("inputs marked done although they are not the job's")
 	}
 }
 

@@ -253,6 +253,11 @@ func Parse(ad *classad.ClassAd) (*Spec, error) {
 	s.Namespace = s.str("k8s_namespace")
 	if cpus, ok := s.number("RequestCpus"); ok && cpus > 0 {
 		s.MilliCPU = int64(math.Ceil(cpus * 1000))
+	} else if cpus, ok := s.number("SMPGranularity"); ok && cpus > 0 {
+		// An HTCondor-CE route passes the cores it was asked for (xcount)
+		// as SMPGranularity, cores per node, as it does to every batch
+		// system. A pod is one node.
+		s.MilliCPU = int64(math.Ceil(cpus * 1000))
 	}
 	s.MemoryMB = s.integer("RequestMemory")
 	s.DiskKB = s.integer("RequestDisk")

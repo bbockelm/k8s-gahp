@@ -1,0 +1,3 @@
+# The frontend's SciToken (issuer https://issuer, subject vofrontend) runs
+# glideins as pilot. Copied to /etc/condor-ce/mapfiles.d/.
+SCITOKENS /^https:\/\/issuer,vofrontend$/ pilot

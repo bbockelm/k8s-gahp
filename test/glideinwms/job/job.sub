@@ -1,0 +1,13 @@
+# An ordinary vanilla job, submitted to the VO's schedd. It knows nothing
+# of Kubernetes: the frontend sees it idle and asks the factory for a glidein.
+universe = vanilla
+executable = job.sh
+transfer_input_files = input.txt
+transfer_output_files = result.txt
+should_transfer_files = YES
+output = job.out
+error = job.err
+log = job.log
+request_cpus = 1
+request_memory = 128
+queue

@@ -1,0 +1,111 @@
+name: CE images
+
+# The images a Kubernetes HTCondor-CE runs:
+#   ghcr.io/bbockelm/k8s-gahp-ce       OSG's hosted CE with k8s_gahp (amd64,
+#                                      as OSG publishes the hosted CE)
+#   ghcr.io/bbockelm/k8s-gahp-glidein  OSPool's EP image, for glideins
+#                                      (amd64 and arm64)
+# A published release v1.2.3 pushes :v1.2.3 and :<OSG series>; main pushes
+# :devel. Pull requests and workflow_dispatch build without pushing.
+
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  pull_request:
+    paths:
+      - deploy/ce/**
+      - deploy/glidein/**
+      - .github/workflows/ce-images.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  OSG_SERIES: '25'
+
+jobs:
+  build:
+    name: Build ${{ matrix.image }} (push on main and releases)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: k8s-gahp-ce
+            file: deploy/ce/Dockerfile
+            context: .
+            platforms: linux/amd64
+          - image: k8s-gahp-glidein
+            file: deploy/glidein/Dockerfile
+            context: deploy/glidein
+            platforms: linux/amd64,linux/arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: matrix.image == 'k8s-gahp-ce'
+        with:
+          check-latest: true
+          go-version-file: .go-version
+
+      # The CE's k8s_gahp, versioned as the release's binaries are, so it
+      # defaults to the release's runner image.
+      - name: Build k8s_gahp
+        if: matrix.image == 'k8s-gahp-ce'
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = release ]; then
+            make build-release PKG_ARCH=amd64 VERSION="${{ github.event.release.tag_name }}"
+          else
+            make build-release PKG_ARCH=amd64
+          fi
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: ${{ matrix.platforms }}
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Decide whether to push
+        id: push
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            push | release) echo "push=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "push=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Log in to ghcr.io
+        if: steps.push.outputs.push == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tags
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/bbockelm/${{ matrix.image }}
+          tags: |
+            type=raw,value=${{ github.event.release.tag_name }},enable=${{ github.event_name == 'release' }}
+            type=raw,value=${{ env.OSG_SERIES }},enable=${{ github.event_name == 'release' && !github.event.release.prerelease }}
+            type=raw,value=devel,enable={{is_default_branch}}
+            type=ref,event=pr
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          build-args: OSG_SERIES=${{ env.OSG_SERIES }}
+          platforms: ${{ matrix.platforms }}
+          push: ${{ steps.push.outputs.push == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

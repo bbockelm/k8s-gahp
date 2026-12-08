@@ -1,0 +1,78 @@
+<frontend advertise_delay="5" frontend_name="vo_frontend" loop_delay="20" advertise_with_multiple="True" advertise_with_tcp="True" frontend_monitor_index_page="False" frontend_versioning="False">
+   <log_retention>
+      <process_logs>
+         <process_log extension="info" max_days="7.0" max_mbytes="100.0" min_days="3.0" msg_types="INFO"/>
+         <process_log extension="err" max_days="7.0" max_mbytes="100.0" min_days="3.0" msg_types="DEBUG,ERR,WARN,EXCEPTION"/>
+      </process_logs>
+   </log_retention>
+   <match match_expr="True">
+      <!-- Entries for this VO; the Kubernetes entry advertises it. -->
+      <factory query_expr='stringListMember("TestVO", GLIDEIN_Supported_VOs)'>
+         <match_attrs>
+         </match_attrs>
+         <collectors>
+            <collector DN="/CN=factory" node="factory:9618" factory_identity="gfactory@factory" my_identity="vofrontend@factory" comment="The factory's collector"/>
+         </collectors>
+      </factory>
+      <job query_expr="(JobUniverse==5)">
+         <match_attrs>
+         </match_attrs>
+         <schedds>
+            <schedd DN="/CN=vo" fullname="vo"/>
+         </schedds>
+      </job>
+   </match>
+   <monitor base_dir="/var/lib/gwms-frontend/web-area/monitor" flot_dir="/usr/share/javascriptrrd/flot" javascriptRRD_dir="/usr/share/javascriptrrd/js" jquery_dir="/usr/share/javascriptrrd/flot"/>
+   <security proxy_selection_plugin="ProxyAll" security_name="vo_frontend" sym_key="aes_256_cbc">
+      <credentials>
+         <!-- The token the CE accepts for glideins (its mapfile maps it to the
+              local user that runs k8s_gahp). -->
+         <credential absfname="/shared/frontend.scitoken" security_class="frontend" trust_domain="grid" type="scitoken"/>
+      </credentials>
+   </security>
+   <stage base_dir="/var/lib/gwms-frontend/web-area/stage" use_symlink="True" web_base_url="http://vo/vofrontend/stage"/>
+   <work base_dir="/var/lib/gwms-frontend/vofrontend" base_log_dir="/var/log/gwms-frontend"/>
+   <attrs>
+      <attr name="GLIDECLIENT_Rank" glidein_publish="False" job_publish="False" parameter="True" type="string" value="1"/>
+      <attr name="GLIDEIN_Glexec_Use" glidein_publish="True" job_publish="True" parameter="False" type="string" value="NEVER"/>
+      <attr name="USE_MATCH_AUTH" glidein_publish="False" job_publish="False" parameter="True" type="string" value="True"/>
+   </attrs>
+   <groups>
+      <group name="main" enabled="True">
+         <config>
+            <idle_glideins_per_entry max="2" reserve="1"/>
+            <idle_vms_per_entry curb="2" max="2"/>
+            <running_glideins_per_entry max="2" relative_to_queue="1.0"/>
+         </config>
+         <match match_expr="True">
+            <factory query_expr="True">
+               <match_attrs>
+               </match_attrs>
+               <collectors>
+               </collectors>
+            </factory>
+            <job query_expr="True">
+               <match_attrs>
+               </match_attrs>
+               <schedds>
+               </schedds>
+            </job>
+         </match>
+         <security>
+            <credentials>
+            </credentials>
+         </security>
+         <attrs>
+         </attrs>
+         <files>
+         </files>
+      </group>
+   </groups>
+   <collectors>
+      <!-- reconfig_frontend requires a DN on every collector and schedd,
+           even with tokens; it goes into the glidein's SSL map, unused here. -->
+      <collector DN="/CN=vo" node="vo:9618" secondary="False"/>
+   </collectors>
+   <files>
+   </files>
+</frontend>

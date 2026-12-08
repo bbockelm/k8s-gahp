@@ -50,6 +50,12 @@ var (
 	scratchDir = proto.ScratchDir
 	controlDir = proto.ControlDir
 	pollEvery  = 200 * time.Millisecond
+
+	// For tests: the stager's chown, its effective uid, and how long it
+	// waits for the job container to say which user it runs as.
+	lchown    = os.Lchown
+	geteuid   = os.Geteuid
+	ownerWait = 60 * time.Second
 )
 
 func main() {
@@ -182,6 +188,9 @@ func run(args []string) (int, error) {
 	exitPath := filepath.Join(controlDir, proto.ExitFile)
 	if exists(exitPath) {
 		return 0, nil // a restarted container must not run the job twice
+	}
+	if err := recordOwner(); err != nil {
+		return 3, err
 	}
 	var ex *proto.Exit
 	if err := waitFor(ctx, filepath.Join(controlDir, proto.InputsDone), time.Duration(job.StageTimeout)*time.Second); err != nil {
@@ -483,7 +492,55 @@ func untar(r io.Reader) error {
 			return fmt.Errorf("unsupported tar entry %s (type %c)", h.Name, h.Typeflag)
 		}
 	}
+	if err := giveToOwner(); err != nil {
+		return err
+	}
 	return touch(done)
+}
+
+// The stager runs as the runner image's user, root, and the job as its own
+// image's, often not root. Inputs the stager unpacked would be root's: a
+// job could not make its executable executable, read an input sent with
+// mode 0600, or write into an input directory. As HTCondor's starter gives
+// a job's sandbox to the job's user, the runner records the job container's
+// user as it starts, and the stager gives everything it unpacked to it.
+
+func recordOwner() error {
+	p := filepath.Join(controlDir, proto.Owner)
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, []byte(fmt.Sprintf("%d:%d\n", os.Getuid(), os.Getgid())), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+func giveToOwner() error {
+	// Only root can give files away. A stager that is not root runs as
+	// the user the pod's security context gives every container.
+	if geteuid() != 0 {
+		return nil
+	}
+	p := filepath.Join(controlDir, proto.Owner)
+	if err := waitFor(context.Background(), p, ownerWait); err != nil {
+		return fmt.Errorf("the job container never recorded its user: %w", err)
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return err
+	}
+	var uid, gid int
+	if _, err := fmt.Sscanf(strings.TrimSpace(string(b)), "%d:%d", &uid, &gid); err != nil {
+		return fmt.Errorf("%s: %q: %w", proto.Owner, b, err)
+	}
+	if uid == geteuid() {
+		return nil
+	}
+	return filepath.WalkDir(scratchDir, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		return lchown(p, uid, gid)
+	})
 }
 
 // ---- tar ----
