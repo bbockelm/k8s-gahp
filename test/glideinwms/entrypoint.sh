@@ -38,10 +38,28 @@ ce)
 	cp "$T/ce/90-test.conf" /etc/condor-ce/config.d/90-test.conf
 	cp "$T/ce/50-frontend-token.map" /etc/condor-ce/mapfiles.d/50-frontend-token.conf
 	mkdir -p /var/log/condor-ce
-	# k3s's admin kubeconfig, for the API server's name on this network.
-	wait_for /shared/kubeconfig.yaml 120
+	# The service account run.sh makes: its token and the cluster's CA.
+	wait_for /shared/ce.token 600
 	install -d -m 0755 /etc/condor-ce/k8s
-	sed 's|https://127.0.0.1:6443|https://k3s:6443|' /shared/kubeconfig.yaml > /etc/condor-ce/k8s/kubeconfig
+	install -o root -g pilot -m 0640 /shared/ce.token /etc/condor-ce/k8s/token
+	install -o root -g pilot -m 0640 /shared/k3s-ca.crt /etc/condor-ce/k8s/ca.crt
+	cat > /etc/condor-ce/k8s/kubeconfig <<-EOF
+	apiVersion: v1
+	kind: Config
+	clusters:
+	- name: site
+	  cluster:
+	    server: https://k3s:6443
+	    certificate-authority: /etc/condor-ce/k8s/ca.crt
+	users:
+	- name: ce
+	  user:
+	    tokenFile: /etc/condor-ce/k8s/token
+	contexts:
+	- name: site
+	  context: {cluster: site, user: ce, namespace: glideins}
+	current-context: site
+	EOF
 	chown root:pilot /etc/condor-ce/k8s/kubeconfig
 	chmod 0640 /etc/condor-ce/k8s/kubeconfig
 	export CONDOR_CONFIG=/etc/condor-ce/condor_config

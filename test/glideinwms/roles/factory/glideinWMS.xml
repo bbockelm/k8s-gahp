@@ -48,6 +48,10 @@
                   <submit_attr name="+xcount" value="2"/>
                   <submit_attr name="+maxMemory" value="1024"/>
                   <submit_attr name="+maxWallTime" value="30"/>
+                  <!-- A factory cannot choose the image or namespace: the CE
+                       discards these. -->
+                  <submit_attr name="+remote_k8s_image" value="&quot;busybox:1.37&quot;"/>
+                  <submit_attr name="+remote_k8s_namespace" value="&quot;default&quot;"/>
                </submit_attrs>
             </submit>
          </config>

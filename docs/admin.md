@@ -11,8 +11,8 @@ to the Kubernetes API server; nothing in the cluster connects back to it.
 - A Kubernetes cluster. Tested with k3s 1.37.
 - A Kubernetes identity per user, or one for the site, allowed in the job
   namespaces to `create`, `get`, `list`, `watch`, `patch` and `delete` pods
-  and to `create pods/exec`. Submits are refused, with the missing verbs
-  named, without them.
+  and to `get` and `create` `pods/exec` (exec over WebSockets is a GET).
+  Submits are refused, with the missing verbs named, without them.
 - The runner image, pullable by the cluster: `ghcr.io/bbockelm/k8s-gahp-runner`
   (public), or a mirror of it.
 
@@ -231,7 +231,8 @@ submits glideins to it as to any HTCondor-CE, and each becomes a pod.
   Glideins are behind the cluster's NAT, so the VO pool needs CCB
   (`USE_CCB = True`).
 - **Service account**: in the glidein namespace, `create`, `get`, `list`,
-  `watch`, `patch` and `delete` on pods and `create` on `pods/exec`.
+  `watch`, `patch` and `delete` on pods and `get` and `create` on
+  `pods/exec`.
 
 Inputs are given to the job container's user: the stager, which runs as
 root, chowns what it unpacks to the uid the job container runs as. A pod

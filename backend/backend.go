@@ -461,9 +461,13 @@ func (b *Backend) canExec(ctx context.Context, c *cluster, ns string) error {
 	var missing []string
 	for _, ra := range []authzv1.ResourceAttributes{
 		{Namespace: ns, Verb: "create", Resource: "pods"},
-		{Namespace: ns, Verb: "delete", Resource: "pods"},
-		{Namespace: ns, Verb: "patch", Resource: "pods"},
+		{Namespace: ns, Verb: "get", Resource: "pods"},
+		{Namespace: ns, Verb: "list", Resource: "pods"},
 		{Namespace: ns, Verb: "watch", Resource: "pods"},
+		{Namespace: ns, Verb: "patch", Resource: "pods"},
+		{Namespace: ns, Verb: "delete", Resource: "pods"},
+		// Exec over WebSockets is a GET; the SPDY fallback is a POST.
+		{Namespace: ns, Verb: "get", Resource: "pods", Subresource: "exec"},
 		{Namespace: ns, Verb: "create", Resource: "pods", Subresource: "exec"},
 	} {
 		r, err := c.cs.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authzv1.SelfSubjectAccessReview{

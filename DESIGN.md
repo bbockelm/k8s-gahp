@@ -42,8 +42,8 @@ Pod defaults: `restartPolicy: Never`, `automountServiceAccountToken: false`,
 ## Lifecycle
 
 1. **Submit** parses the ad (`internal/jobspec`), checks the inputs exist and
-   that the identity may `create pods`, `pods/exec`, `delete`, `patch`, `watch`
-   in the namespace (SelfSubjectAccessReview, cached per namespace), and
+   that the identity may `create`, `get`, `list`, `watch`, `patch` and
+   `delete` pods and `get` and `create` `pods/exec` in the namespace (SelfSubjectAccessReview, cached per namespace), and
    creates the pod with `generateName`. Labels: managed-by, user, a hash of
    the gridmanager's `JobDirectory`. Annotation `transfer`: Iwd, inputs,
    outputs, remaps. It then signs the pod (annotation `mac`, see
