@@ -1,0 +1,32 @@
+# osg-hosted-ce in Kubernetes mode, as test/chart/run.sh installs it: this
+# repository's CE and glidein images, glidein pods in the CE's own
+# namespace, the CE's state on a persistent volume.
+Instance: test-ce1
+Topology:
+  Resource: TEST_K8S_CE
+  ResourceGroup: TEST
+  Contact: test
+  ContactEmail: test@example.org
+  Production: false
+RemoteCluster:
+  Batch: kubernetes
+Kubernetes:
+  Image: k8s-gahp-ce:chart
+  GlideinImage: k8s-gahp-glidein:chart
+Networking:
+  ServiceType: LoadBalancer
+  # The CE's Service, so the CE reaches itself by this name.
+  Hostname: osg-hosted-ce-test-ce1.osg-ce.svc.cluster.local
+SciTokenRemoteUserMapping:
+  - "https://issuer.test": osg01
+ExternalHTCondorCeConfig: []
+Persistence:
+  LibCondorCeVolume: ce-lib
+HostCredentials:
+  HostCertKeySecret: ce-hostcert
+HTCondorCeConfig: |+
+  # A build from source has no default runner image.
+  K8S_GAHP_RUNNER_IMAGE = k8s-gahp-runner:chart
+  K8S_GAHP_LOG = /var/log/condor-ce/user/K8sGahpLog
+  K8S_GAHP_DEBUG = true
+  GRIDMANAGER_JOB_PROBE_INTERVAL = 5

@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.version=$(VERSION)
 
-.PHONY: build build-release runner-image glidein-image test integration e2e-glideinwms rpm deb packages clean
+.PHONY: build build-release runner-image glidein-image test integration e2e-glideinwms e2e-chart rpm deb packages clean
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o bin/k8s_gahp ./cmd/k8s_gahp
@@ -36,6 +36,14 @@ e2e-glideinwms:
 	docker build -f deploy/runner/Dockerfile -t k8s-gahp-runner:test .
 	docker build -f deploy/glidein/Dockerfile -t k8s-gahp-glidein:test deploy/glidein
 	test/glideinwms/run.sh
+
+# osg-hosted-ce in Kubernetes mode in k3s, with the CE image (amd64 only).
+e2e-chart:
+	$(MAKE) build-release PKG_ARCH=amd64
+	docker build --platform linux/amd64 -f deploy/ce/Dockerfile -t k8s-gahp-ce:chart .
+	docker build --platform linux/amd64 -f deploy/runner/Dockerfile -t k8s-gahp-runner:chart .
+	docker build --platform linux/amd64 -f deploy/glidein/Dockerfile -t k8s-gahp-glidein:chart deploy/glidein
+	test/chart/run.sh
 
 # `make rpm`/`make deb` package dist/k8s_gahp-linux-$(PKG_ARCH), built by
 # build-release. nfpm is the version pinned in .github/tools:
