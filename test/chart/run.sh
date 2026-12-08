@@ -116,6 +116,10 @@ input=hello
 token=readable
 done"
 [ "$out" = "$want" ] && pass "job $a's output (uid 1000, input, the CE's token)" || fail "job $a output: [$out]"
+# The restarted CE finished the pod it had: had it lost k8s_gahp's state,
+# the routed job would be held and the job routed again, to a new pod.
+n=$(on_ce condor_ce_history -constraint "RoutedFromJobId =?= \"$a.0\"" -af ClusterId 2>/dev/null | wc -l | tr -d ' ')
+[ "$n" = 1 ] && pass "job $a was routed once" || fail "job $a was routed $n times"
 wait_until 180 "pod $pod_a deleted" sh -c "! docker exec $K3S kubectl -n $NS get pod $pod_a"
 pass "pod $pod_a deleted after its outputs came back"
 
