@@ -51,3 +51,19 @@ jobs:
         run: go test -count=1 -timeout 30m -v ./test/... 2>&1 | tee integration.log
       - name: Check that nothing skipped
         run: "! grep -E -- '--- SKIP|^SKIP' integration.log"
+
+  e2e-glideinwms:
+    name: End to end (GlideinWMS factory and frontend -> HTCondor-CE -> k8s_gahp -> k3s)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          check-latest: true
+          go-version-file: .go-version
+      - name: Run
+        run: KEEP=1 make e2e-glideinwms
+      - name: Logs
+        if: failure()
+        run: ./test/glideinwms/run.sh logs

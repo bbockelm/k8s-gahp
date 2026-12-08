@@ -1,0 +1,71 @@
+# GlideinWMS -> HTCondor-CE -> k8s_gahp -> Kubernetes (k3s), end to end.
+# Built from the repository root after `make build-release`; run by run.sh.
+x-gwms: &gwms
+  image: k8s-gahp-gwms-test
+  volumes:
+    - shared:/shared
+
+services:
+  # The site's cluster. Glideins run in it as pods, in the production EP
+  # image (deploy/glidein), and join the VO pool through its collector.
+  k3s:
+    image: rancher/k3s:v1.37.2-k3s1
+    hostname: k3s
+    privileged: true
+    command:
+      - server
+      - --disable=traefik
+      - --disable=metrics-server
+      - --disable=servicelb
+      - --disable=local-storage
+      - --disable-cloud-controller
+      - --tls-san=k3s
+      - --write-kubeconfig=/shared/kubeconfig.yaml
+      - --write-kubeconfig-mode=644
+      # The images run.sh imports cannot be pulled again: the kubelet must
+      # neither delete them nor evict pods when the host's disk is full.
+      - --kubelet-arg=image-gc-high-threshold=100
+      - --kubelet-arg=image-gc-low-threshold=99
+      - --kubelet-arg=eviction-hard=imagefs.available<1%,nodefs.available<1%
+    volumes:
+      - shared:/shared
+    healthcheck:
+      test: ["CMD", "kubectl", "get", "--raw", "/readyz"]
+      interval: 2s
+      retries: 60
+
+  issuer:
+    <<: *gwms
+    build:
+      context: ../..
+      dockerfile: test/glideinwms/Dockerfile
+    hostname: issuer
+    command: ["issuer"]
+
+  ce:
+    <<: *gwms
+    # HTCondor finds a remote schedd by its fully qualified name.
+    hostname: ce.gwms.test
+    networks:
+      default:
+        aliases: [ce.gwms.test]
+    command: ["ce"]
+    depends_on:
+      issuer:
+        condition: service_started
+      k3s:
+        condition: service_healthy
+
+  factory:
+    <<: *gwms
+    hostname: factory
+    command: ["factory"]
+
+  vo:
+    <<: *gwms
+    hostname: vo
+    command: ["vo"]
+    depends_on: [factory, issuer]
+
+volumes:
+  shared:

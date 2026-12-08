@@ -1,7 +1,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -X main.version=$(VERSION)
 
-.PHONY: build build-release runner-image test integration rpm deb packages clean
+.PHONY: build build-release runner-image glidein-image test integration e2e-glideinwms rpm deb packages clean
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o bin/k8s_gahp ./cmd/k8s_gahp
@@ -17,6 +17,10 @@ build-release:
 runner-image:
 	docker build -f deploy/runner/Dockerfile -t k8s-gahp-runner:$(VERSION) .
 
+# The image a Kubernetes CE runs glideins in (deploy/glidein).
+glidein-image:
+	docker build -f deploy/glidein/Dockerfile -t k8s-gahp-glidein:$(VERSION) deploy/glidein
+
 # Unit tests: no Docker, no HTCondor.
 test:
 	go test -race -count=1 ./backend/... ./internal/... ./cmd/...
@@ -24,6 +28,14 @@ test:
 # k3s in Docker, and a mini HTCondor pool (needs condor_* in PATH).
 integration:
 	go test -count=1 -timeout 30m -v ./test/...
+
+# GlideinWMS factory -> HTCondor-CE -> k8s_gahp -> k3s, in Docker.
+E2E_ARCH ?= $(shell docker version -f '{{.Server.Arch}}' 2>/dev/null)
+e2e-glideinwms:
+	$(MAKE) build-release PKG_ARCH=$(E2E_ARCH)
+	docker build -f deploy/runner/Dockerfile -t k8s-gahp-runner:test .
+	docker build -f deploy/glidein/Dockerfile -t k8s-gahp-glidein:test deploy/glidein
+	test/glideinwms/run.sh
 
 # `make rpm`/`make deb` package dist/k8s_gahp-linux-$(PKG_ARCH), built by
 # build-release. nfpm is the version pinned in .github/tools:

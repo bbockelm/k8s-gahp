@@ -207,6 +207,40 @@ live pod. The name is unique across access points as long as
 `COLLECTOR_HOST` names the pool and `GLOBAL_JOB_ID_WITH_TIME` is not turned
 off; the GAHP warns at startup otherwise.
 
+## An HTCondor-CE on Kubernetes
+
+A CE whose batch system is the cluster it runs in: a GlideinWMS factory
+submits glideins to it as to any HTCondor-CE, and each becomes a pod.
+
+- **CE image** `ghcr.io/bbockelm/k8s-gahp-ce:<OSG series>` (`deploy/ce`):
+  OSG's hosted CE image with `k8s_gahp`, without its SSH setup.
+  `deploy/ce/config.d/60-kubernetes.conf` sends every routed job to
+  `batch kubernetes` with the site's glidein image; a factory cannot choose
+  the image, namespace or cluster. Set `K8S_GAHP_NAMESPACE`,
+  `K8S_CE_GLIDEIN_IMAGE`, and `K8S_GAHP_IN_CLUSTER = true` (or
+  `K8S_GAHP_KUBECONFIG`). Each mapped user's state directory is under
+  `/var/lib/condor-ce/k8s-gahp/<user>`: keep `/var/lib/condor-ce` on a
+  persistent volume, or a restarted CE holds the glideins it started.
+- **Glidein image** `ghcr.io/bbockelm/k8s-gahp-glidein:<OSG series>`
+  (`deploy/glidein`): the OSPool EP image, running the factory's
+  `glidein_startup.sh` as uid 1000 instead of its own pilot.
+- **Factory entry**: an ordinary HTCondor-CE entry. Set `GLIDEIN_CPUS` and
+  `GLIDEIN_MaxMemMBs` to the entry's `xcount` and `maxMemory`: in a pod,
+  `nproc` and `/proc/meminfo` report the node, not the pod's share. The pod requests
+  `xcount` CPUs (the CE passes them as `SMPGranularity`) and `maxMemory`.
+  Glideins are behind the cluster's NAT, so the VO pool needs CCB
+  (`USE_CCB = True`).
+- **Service account**: in the glidein namespace, `create`, `get`, `list`,
+  `watch`, `patch` and `delete` on pods and `create` on `pods/exec`.
+
+Inputs are given to the job container's user: the stager, which runs as
+root, chowns what it unpacks to the uid the job container runs as. A pod
+template that runs every container as one non-root user needs no chown.
+
+`test/glideinwms` runs the whole chain in Docker: a GlideinWMS factory and
+frontend, an HTCondor-CE with this configuration, and k3s running the
+glidein image (`make e2e-glideinwms`).
+
 ## Operations
 
 - **Logs.** `GridmanagerLog.<user>` has each GAHP command and reply. Set
