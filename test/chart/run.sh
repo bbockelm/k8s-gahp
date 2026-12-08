@@ -19,9 +19,11 @@ CHART_REF=${CHART_REF:-d6513e5aa106c8eac869e5b18ade4214b3d22dfc}
 K3S=k8s-gahp-chart-k3s
 NS=osg-ce
 TEST_DIR=/var/lib/condor-ce/test # on the CE's persistent volume
-kc() { docker exec -i $K3S kubectl -n $NS "$@"; }
+kc() { docker exec $K3S kubectl -n $NS "$@"; }
+# Only what feeds stdin to the pod uses -i: a lookup with -i would eat it.
+kci() { docker exec -i $K3S kubectl -n $NS "$@"; }
 cepod() { kc get pods -l instance=test-ce1 --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}' 2>/dev/null; }
-on_ce() { kc exec -i "$(cepod)" -c osg-hosted-ce -- "$@"; }
+on_ce() { local p; p=$(cepod); kci exec -i "$p" -c osg-hosted-ce -- "$@"; }
 as_osg01() { on_ce runuser -u osg01 -- bash -c "cd $TEST_DIR && $1"; }
 glidein_pods() { kc get pods -l app.kubernetes.io/managed-by=k8s-gahp -o jsonpath='{range .items[*]}{.metadata.name} {.status.phase}{"\n"}{end}' 2>/dev/null; }
 
@@ -73,7 +75,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=$host" -addext "sub
 	-keyout "$work/tls.key" -out "$work/tls.crt" 2>/dev/null
 docker cp "$work/tls.crt" $K3S:/tmp/tls.crt >/dev/null && docker cp "$work/tls.key" $K3S:/tmp/tls.key >/dev/null
 kc create secret tls ce-hostcert --cert=/tmp/tls.crt --key=/tmp/tls.key >/dev/null
-kc apply -f - >/dev/null <<PVC
+kci apply -f - >/dev/null <<PVC
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata: {name: ce-lib}
@@ -83,7 +85,7 @@ spec:
 PVC
 # The chart pulls the CE image Always; these exist only in the cluster.
 helm template ce "$work/chart/supported/osg-htc/osg-hosted-ce" --namespace $NS -f values.yaml |
-	sed 's/imagePullPolicy: Always/imagePullPolicy: IfNotPresent/' | kc apply -f -
+	sed 's/imagePullPolicy: Always/imagePullPolicy: IfNotPresent/' | kci apply -f -
 
 echo "== the CE starts"
 wait_until 900 "the CE answers condor_ce_q" sh -c "p=\$(docker exec $K3S kubectl -n $NS get pods -l instance=test-ce1 --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}') && docker exec $K3S kubectl -n $NS exec \$p -c osg-hosted-ce -- condor_ce_q"
