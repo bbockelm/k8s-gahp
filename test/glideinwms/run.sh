@@ -43,11 +43,20 @@ compose build
 compose up -d --wait
 
 echo "== the site's cluster"
+# The CE's identity: a service account allowed only what k8s_gahp needs in
+# the glidein namespace, as a CE outside the cluster would have.
+kc create namespace $NS
+kc -n $NS create serviceaccount ce
+kc -n $NS create role glideins --verb=create,get,list,watch,patch,delete --resource=pods
+kc -n $NS patch role glideins --type=json \
+	-p '[{"op":"add","path":"/rules/-","value":{"apiGroups":[""],"resources":["pods/exec"],"verbs":["get","create"]}}]'
+kc -n $NS create rolebinding ce --role=glideins --serviceaccount=$NS:ce
+on k3s sh -c "cp /var/lib/rancher/k3s/server/tls/server-ca.crt /shared/k3s-ca.crt && \
+	kubectl -n $NS create token ce --duration=24h > /shared/ce.token.tmp && mv /shared/ce.token.tmp /shared/ce.token"
 # No registry: the cluster gets the runner and glidein images directly.
 for img in k8s-gahp-runner:test k8s-gahp-glidein:test; do
 	docker save "$img" | on k3s ctr -n k8s.io images import - >/dev/null
 done
-kc create namespace $NS
 # Pods resolve names through CoreDNS, which cannot reach Docker's DNS: give
 # it this network's names for the hosts a glidein contacts.
 zone=""
@@ -104,7 +113,7 @@ case "$g" in *"condor ce.gwms.test ce.gwms.test:9619"*) pass "factory submitted 
 r=$(on ce bash -c 'condor_ce_q -allusers -af GridJobId; condor_ce_history -af GridJobId' 2>/dev/null | sort -u | tr '\n' ' ')
 case "$r" in *"batch kubernetes "*" kubernetes/$NS/"*) pass "CE routed the glidein to a pod ($r)" ;; *) fail "CE routed jobs: [$r]" ;; esac
 # The pod asked for what the entry did (xcount 2, maxMemory 1024 MB), in the
-# image the CE's route names.
+# image the CE names, not the one the factory asked for.
 case "$pod" in "image=k8s-gahp-glidein:test cpu=2 memory=1Gi") pass "glidein pod: $pod" ;; *) fail "glidein pod: [$pod]" ;; esac
 # The glidein's startd joined the VO pool, from the Kubernetes site.
 g=$(on vo condor_status -af Name GLIDEIN_Site 2>/dev/null | tr '\n' ' ')
