@@ -279,6 +279,28 @@ func TestSubmitNeedsExec(t *testing.T) {
 	}
 }
 
+// Exec over WebSockets, which client-go tries first, is authorized as get
+// on pods/exec: a Role granting only create passes a create check and
+// fails every transfer.
+func TestSubmitNeedsExecGet(t *testing.T) {
+	cs := fakeCluster(true)
+	cs.PrependReactor("create", "selfsubjectaccessreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		r := a.(k8stesting.CreateAction).GetObject().(*authzv1.SelfSubjectAccessReview)
+		ra := r.Spec.ResourceAttributes
+		r.Status.Allowed = !(ra.Subresource == "exec" && ra.Verb == "get")
+		return true, r, nil
+	})
+	b := New(cs, nil, Config{
+		Pod:      podspec.Config{RunnerImage: "r", DefaultImage: "alpine", User: "alice"},
+		StateDir: t.TempDir(),
+	}, nil)
+	t.Cleanup(b.Close)
+	ad, _ := classad.Parse(`[Cmd = "/bin/true"; StageCmd = false; Iwd = "/tmp"]`)
+	if _, err := b.Submit(context.Background(), ad); err == nil || !strings.Contains(err.Error(), "get pods/exec") {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestInitErrorHoldsSubmits(t *testing.T) {
 	b := New(fake.NewClientset(), nil, Config{}, errors.New("no kubeconfig at /home/u/.kube/config"))
 	defer b.Close()
