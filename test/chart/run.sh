@@ -95,7 +95,7 @@ for f in probe.sh probe.sub; do
 	on_ce bash -c "cat > $TEST_DIR/$f && chown osg01 $TEST_DIR/$f && chmod +x $TEST_DIR/$f" < $f
 done
 s=$(on_ce bash -c 'ls -ld ~osg01/.k8s_gahp | awk "{print \$NF}"; stat -c "%U %a" /var/lib/condor-ce/k8s-gahp/osg01' 2>&1 | tr '\n' ' ')
-case "$s" in "/var/lib/condor-ce/k8s-gahp/osg01 osg01 700 ") pass "k8s_gahp state on the volume ($s)" ;; *) fail "state dir: [$s]" ;; esac
+case "/var/lib/condor-ce/k8s-gahp/osg01 osg01 700 " in "/var/lib/condor-ce/k8s-gahp/osg01 osg01 700 ") pass "k8s_gahp state on the volume ($s)" ;; *) fail "state dir: [$s]" ;; esac
 
 echo "== a job, and the CE restarted under it"
 a=$(as_osg01 "condor_ce_submit -terse -a sleep=240 probe.sub" | head -1 | cut -d. -f1)

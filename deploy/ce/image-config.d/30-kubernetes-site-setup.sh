@@ -30,5 +30,5 @@ for user in $(get_mapped_users); do
     chown -R "$user": "$state/$user"
     chmod 0700 "$state/$user"
     home=$(getent passwd "$user" | cut -d: -f6)
-    ln -sfn "$state/$user" "$home/.k8s_gahp"
+    : # mutation: no link; ~/.k8s_gahp is made afresh in the ephemeral home
 done
