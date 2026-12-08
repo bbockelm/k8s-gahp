@@ -84,6 +84,19 @@ func TestCERequirements(t *testing.T) {
 	}
 }
 
+// What an HTCondor-CE route gives every batch GAHP for xcount = 8: the
+// cores as SMPGranularity (per node) and NodeNumber (in all).
+func TestCECores(t *testing.T) {
+	s := mustParse(t, `[Cmd = "x"; Iwd = "/w"; SMPGranularity = 8; NodeNumber = 8]`)
+	if s.MilliCPU != 8000 {
+		t.Fatalf("MilliCPU %d, want 8000", s.MilliCPU)
+	}
+	s = mustParse(t, `[Cmd = "x"; Iwd = "/w"; SMPGranularity = 8; NodeNumber = 8; RequestCpus = 2]`)
+	if s.MilliCPU != 2000 {
+		t.Fatalf("RequestCpus should win: MilliCPU %d", s.MilliCPU)
+	}
+}
+
 func TestNoTransferOutputMeansAll(t *testing.T) {
 	s := mustParse(t, `[Cmd = "x"; Iwd = "/w"; Out = "o"; ContainerImage = "debian"]`)
 	if !s.AllOutputs || len(s.Outputs) != 1 || s.Stderr != "" || s.Image != "debian" {
