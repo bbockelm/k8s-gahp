@@ -1,0 +1,122 @@
+diff --git a/osg_configure/configure_modules/kubernetes.py b/osg_configure/configure_modules/kubernetes.py
+new file mode 100644
+index 0000000..0e5fd6c
+--- /dev/null
++++ b/osg_configure/configure_modules/kubernetes.py
+@@ -0,0 +1,91 @@
++"""
++Module to handle attributes related to a CE whose batch system is
++Kubernetes: the CE's gridmanager runs each routed job as a pod through
++the Kubernetes GAHP.  There is no local batch system to configure.
++"""
++import logging
++
++from osg_configure.modules import configfile
++from osg_configure.modules.jobmanagerconfiguration import JobManagerConfiguration
++
++__all__ = ['KubernetesConfiguration']
++
++
++class KubernetesConfiguration(JobManagerConfiguration):
++    """Class to handle attributes related to the Kubernetes job manager"""
++
++    def __init__(self, *args, **kwargs):
++        # pylint: disable-msg=W0142
++        super().__init__(*args, **kwargs)
++        self.logger = logging.getLogger(__name__)
++        self.log('KubernetesConfiguration.__init__ started')
++        self.options = {}
++        self.config_section = "Kubernetes"
++        self.log('KubernetesConfiguration.__init__ completed')
++
++    def parse_configuration(self, configuration):
++        """Try to get configuration information from ConfigParser or SafeConfigParser object given
++        by configuration and write recognized settings to attributes dict
++        """
++        super().parse_configuration(configuration)
++
++        self.log('KubernetesConfiguration.parse_configuration started')
++
++        self.check_config(configuration)
++
++        if not configuration.has_section(self.config_section):
++            self.enabled = False
++            self.log("%s section not in config file" % self.config_section)
++            self.log('KubernetesConfiguration.parse_configuration completed')
++            return
++
++        if not self.set_status(configuration):
++            self.log('KubernetesConfiguration.parse_configuration completed')
++            return True
++
++        self.get_options(configuration, ignore_options=['enabled'])
++
++        # set OSG_JOB_MANAGER
++        self.options['job_manager'] = configfile.Option(name='job_manager',
++                                                        value='Kubernetes',
++                                                        mapping='OSG_JOB_MANAGER')
++
++        self.log('KubernetesConfiguration.parse_configuration completed')
++
++    def configure(self, attributes):
++        """Configure installation using attributes"""
++        self.log('KubernetesConfiguration.configure started')
++
++        if self.ignored:
++            self.log("%s configuration ignored" % self.config_section,
++                     level=logging.WARNING)
++            self.log('KubernetesConfiguration.configure completed')
++            return True
++
++        if not self.enabled:
++            self.log('Kubernetes not enabled, returning True')
++            self.log('KubernetesConfiguration.configure completed')
++            return True
++
++        if self.htcondor_gateway_enabled:
++            self.write_htcondor_ce_sentinel()
++
++        self.log('KubernetesConfiguration.configure completed')
++        return True
++
++    def module_name(self):
++        """Return a string with the name of the module"""
++        return "Kubernetes"
++
++    def separately_configurable(self):
++        """Return a boolean that indicates whether this module can be configured separately"""
++        return True
++
++    def enabled_services(self):
++        """Return a list of  system services needed for module to work
++        """
++
++        if not self.enabled or self.ignored:
++            return set()
++
++        return self.gateway_services()
+diff --git a/osg_configure/modules/ce_attributes.py b/osg_configure/modules/ce_attributes.py
+index 642826d..473cb0c 100644
+--- a/osg_configure/modules/ce_attributes.py
++++ b/osg_configure/modules/ce_attributes.py
+@@ -9,6 +9,7 @@ from osg_configure.modules.exceptions import SettingError
+ 
+ BATCH_SYSTEMS_CASE_MAP = {
+     'condor': 'Condor',
++    'kubernetes': 'Kubernetes',
+     'lsf': 'LSF',
+     'pbs': 'PBS',
+     'sge': 'SGE',
+diff --git a/osg_configure/modules/configfile.py b/osg_configure/modules/configfile.py
+index 38185d1..daaaddd 100644
+--- a/osg_configure/modules/configfile.py
++++ b/osg_configure/modules/configfile.py
+@@ -161,7 +161,7 @@ def jobmanager_enabled(configuration):
+     configuration -- ConfigParser object to check
+     """
+ 
+-    jobmanagers = ['PBS', 'Condor', 'SGE', 'LSF', 'SLURM', 'BOSCO']
++    jobmanagers = ['PBS', 'Condor', 'SGE', 'LSF', 'SLURM', 'BOSCO', 'Kubernetes']
+     for jobmanager in jobmanagers:
+         if (configuration.has_section(jobmanager) and
+                 configuration.has_option(jobmanager, 'enabled') and
