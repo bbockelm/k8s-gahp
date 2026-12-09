@@ -3,7 +3,7 @@ module github.com/bbockelm/k8s-gahp
 go 1.26.0
 
 require (
-	github.com/PelicanPlatform/classad v0.46.1
+	github.com/PelicanPlatform/classad v0.47.2
 	github.com/bbockelm/golang-gahp v0.2.0
 	github.com/htcondor/golang-htcondor v0.27.0
 	k8s.io/api v0.37.3
