@@ -1,5 +1,5 @@
-github.com/PelicanPlatform/classad v0.46.1 h1:R7GDBnOq/bm9CeSdec3dvhT9VBcSxxJPl0F1FfxBj2Y=
-github.com/PelicanPlatform/classad v0.46.1/go.mod h1:PEBQZp1N+KqUcAPMWhHqdCq+P5OSEYT2V14SeiXVM04=
+github.com/PelicanPlatform/classad v0.47.2 h1:NiaCWvmd7AqAR/lx2Ay7LDTLD9Y19RBvIwBwGGK0t6U=
+github.com/PelicanPlatform/classad v0.47.2/go.mod h1:PEBQZp1N+KqUcAPMWhHqdCq+P5OSEYT2V14SeiXVM04=
 github.com/armon/go-socks5 v0.0.0-20160902184237-e75332964ef5 h1:0CwZNZbxp69SHPdPJAN/hZIm0C4OItdklCFmMRWYpio=
 github.com/armon/go-socks5 v0.0.0-20160902184237-e75332964ef5/go.mod h1:wHh0iHkYZB8zMSxRWpUBQtwG5a7fFgvEO+odwuTv2gs=
 github.com/bbockelm/golang-gahp v0.2.0 h1:c6ObUX6UG+a8VtvFTfo44yPJqhrF7hpzmNHZ2nJJ9XI=
@@ -50,8 +50,8 @@ github.com/go-openapi/testify/enable/yaml/v2 v2.6.0 h1:gGHwAJ0R/5jU8BEGDbfRNR3hL
 github.com/go-openapi/testify/enable/yaml/v2 v2.6.0/go.mod h1:tY+St1SGq4NFl0QIqdTY4aEdbChAHxhyB77XQi9iJCo=
 github.com/go-openapi/testify/v2 v2.6.0 h1:5PKH2HE7YJ/LuRPQGvSxBRlFXNQhSetBLlGAgUEu3ug=
 github.com/go-openapi/testify/v2 v2.6.0/go.mod h1:SgsVHtfooshd0tublTtJ50FPKhujf47YRqauXXOUxfw=
-github.com/golang-jwt/jwt/v5 v5.3.1 h1:kYf81DTWFe7t+1VvL7eS+jKFVWaUnK9cB1qbwn63YCY=
-github.com/golang-jwt/jwt/v5 v5.3.1/go.mod h1:fxCRLWMO43lRc8nhHWY6LGqRcf+1gQWArsqaEUEa5bE=
+github.com/golang-jwt/jwt/v5 v5.4.0 h1:jJN4zDEjOuLrf58D7fEGYMrWDiGczMt+IavHmCc8lvM=
+github.com/golang-jwt/jwt/v5 v5.4.0/go.mod h1:fxCRLWMO43lRc8nhHWY6LGqRcf+1gQWArsqaEUEa5bE=
 github.com/google/gnostic-models v0.7.0 h1:qwTtogB15McXDaNqTZdzPJRHvaVJlAl+HVQnLmJEJxo=
 github.com/google/gnostic-models v0.7.0/go.mod h1:whL5G0m6dmc5cPxKc5bdKdEN3UjI7OUGxBlw57miDrQ=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
@@ -66,10 +66,10 @@ github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674/go.mod h1:r4w7
 github.com/hashicorp/go-uuid v1.0.2/go.mod h1:6SBZvOh/SIDV7/2o3Jml5SYk/TvGqwFJ/bN7x4byOro=
 github.com/hashicorp/go-uuid v1.0.3 h1:2gKiV6YVmrJ1i2CKKa9obLvRieoRGviZFL26PcT/Co8=
 github.com/hashicorp/go-uuid v1.0.3/go.mod h1:6SBZvOh/SIDV7/2o3Jml5SYk/TvGqwFJ/bN7x4byOro=
-github.com/htcondor/cedar v0.7.19 h1:AJZ3larypfRT2X84FE7YptbmKWzb06mQNAt9ZBVdwCM=
-github.com/htcondor/cedar v0.7.19/go.mod h1:jyzIHrqEv2x9SNfLXLhxDdmconGGaAHUU9oxfnJSOIY=
-github.com/htcondor/golang-htcondor v0.27.0 h1:1bIqKQ40IxqTK1c3+N25BP/uKp/NDBrxBmMPEMRr3UI=
-github.com/htcondor/golang-htcondor v0.27.0/go.mod h1:VJtm2WY33wRX2w2ekH5ICVEl2+aJWm9etwLfHVjF5BE=
+github.com/htcondor/cedar v0.7.23 h1:1iXPGGLSbWra1rADkjgrayEZo5tA+C/deRAItVq4DDo=
+github.com/htcondor/cedar v0.7.23/go.mod h1:OUzqzi4ZRLpN0MYEYAcoWwzns1DcuazM4PnZL0zLAGk=
+github.com/htcondor/golang-htcondor v0.32.0 h1:w1wmtjq9OHrpabZOW9BPlz2wxTbbIEbREpdx4C353VA=
+github.com/htcondor/golang-htcondor v0.32.0/go.mod h1:rgm+PjHgWt2oVzHOnfZGBa3Q+W22X3W95K+AsTTZtuQ=
 github.com/jcmturner/aescts/v2 v2.0.0 h1:9YKLH6ey7H4eDBXW8khjYslgyqG2xZikXP0EQFKrle8=
 github.com/jcmturner/aescts/v2 v2.0.0/go.mod h1:AiaICIRyfYg35RUkr8yESTqvSy7csK90qZ5xfvvsoNs=
 github.com/jcmturner/dnsutils/v2 v2.0.0 h1:lltnkeZGL0wILNvrNiVCR6Ro5PGU/SeBvVO/8c/iPbo=

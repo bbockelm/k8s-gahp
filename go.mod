@@ -3,9 +3,9 @@ module github.com/bbockelm/k8s-gahp
 go 1.26.0
 
 require (
-	github.com/PelicanPlatform/classad v0.46.1
+	github.com/PelicanPlatform/classad v0.47.2
 	github.com/bbockelm/golang-gahp v0.2.0
-	github.com/htcondor/golang-htcondor v0.27.0
+	github.com/htcondor/golang-htcondor v0.32.0
 	k8s.io/api v0.37.3
 	k8s.io/apimachinery v0.37.3
 	k8s.io/client-go v0.37.3
@@ -33,12 +33,12 @@ require (
 	github.com/go-openapi/swag/stringutils v0.27.1 // indirect
 	github.com/go-openapi/swag/typeutils v0.27.1 // indirect
 	github.com/go-openapi/swag/yamlutils v0.27.1 // indirect
-	github.com/golang-jwt/jwt/v5 v5.3.1 // indirect
+	github.com/golang-jwt/jwt/v5 v5.4.0 // indirect
 	github.com/google/gnostic-models v0.7.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674 // indirect
 	github.com/hashicorp/go-uuid v1.0.3 // indirect
-	github.com/htcondor/cedar v0.7.19 // indirect
+	github.com/htcondor/cedar v0.7.23 // indirect
 	github.com/jcmturner/aescts/v2 v2.0.0 // indirect
 	github.com/jcmturner/dnsutils/v2 v2.0.0 // indirect
 	github.com/jcmturner/gofork v1.7.6 // indirect
